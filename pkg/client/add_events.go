@@ -127,6 +127,9 @@ func adjustServerHost(bundle *add_events.EventBundle, serverHost string) {
 	// therefore remove the orig and set the serverHost
 	// so that it can be in the next step moved to sessionInfo
 	delete(bundle.Event.Attrs, add_events.AttrOrigServerHost)
+	if bundle.Event.Attrs == nil {
+		bundle.Event.Attrs = make(map[string]interface{}, 1)
+	}
 	bundle.Event.Attrs[add_events.AttrServerHost] = usedServerHost
 }
 
