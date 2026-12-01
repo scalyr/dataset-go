@@ -112,11 +112,17 @@ func extractKeyAndUpdateInfo(bundle *add_events.EventBundle, groupBy []string, k
 // through fmt, which recurses forever on a cyclic map or slice. They are now
 // encoded as JSON, which detects cycles, behind a marker so that they cannot
 // collide with a string that looks the same: the string "42" and the number 42
-// have different session info, so they need different sessions.
+// have different session info, so they need different sessions. A string that
+// itself starts with the marker gets an extra "S" after it. No other encoding
+// starts with marker+"S", so the encoding stays unambiguous, and every other
+// string keeps the key it had.
 func sessionKeyValue(val interface{}) string {
 	const marker = "___JSON___"
 	switch v := val.(type) {
 	case string:
+		if strings.HasPrefix(v, marker) {
+			return marker + "S" + v
+		}
 		return v
 	case bool:
 		return marker + strconv.FormatBool(v)
