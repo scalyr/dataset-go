@@ -1,6 +1,9 @@
 name: Check code quality
 
 on:
+  # The merge queue on main needs this; see scripts/check-merge-group.sh.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
       - main
@@ -60,6 +63,8 @@ jobs:
         run: ./scripts/go-versions_test.sh
       - name: Test scripts/run-stress-test.sh
         run: ./scripts/run-stress-test_test.sh
+      - name: Check required-check workflows run in the merge queue
+        run: ./scripts/check-merge-group_test.sh
       # Python and every Python tool come from uv.lock (pyproject.toml).
       - name: Set up uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0

@@ -78,6 +78,7 @@ test-scripts: ## Test the shell scripts in scripts/
 	./scripts/test-otel-contrib_test.sh
 	./scripts/install-dev-tools_test.sh
 	./scripts/go-tool_test.sh
+	./scripts/check-merge-group_test.sh
 
 .PHONY: build
 build:
