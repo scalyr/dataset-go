@@ -329,7 +329,23 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 			}
 			if buf.ShouldPurgeAge(purgeTime) {
 				client.Logger.Info("Purging key", zap.String("key", key))
-				client.sessionManager.Unsub(key)
+				if client.beforePurgeHook != nil {
+					client.beforePurgeHook(key)
+				}
+				// The session manager may be blocked right now handing this
+				// session an event, and only this goroutine reads it. So send
+				// Unsub from another goroutine and keep reading until the
+				// manager closes the channel.
+				go client.sessionManager.Unsub(key)
+				for msg := range eventsChannel {
+					event, ok := msg.(EventWithMeta)
+					if !ok {
+						client.statistics.EventsBrokenAdd(1)
+					} else {
+						buf = process(buf, event)
+					}
+				}
+				publish(key, buf)
 				return
 			}
 		}

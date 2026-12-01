@@ -99,6 +99,10 @@ type DataSetClient struct {
 
 	bufferSendingSema chan struct{}
 	bufferChannel     chan *buffer.Buffer
+
+	// beforePurgeHook, when set by a test, runs on the session goroutine just
+	// before it unsubscribes an idle session.
+	beforePurgeHook func(key string)
 }
 
 func NewClient(

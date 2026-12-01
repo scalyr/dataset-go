@@ -62,3 +62,23 @@ func TestBasicFlow(t *testing.T) {
 	assert.Equal(t, map[string]int64{"aaa-val-1": 1, "aaa-val-2": 1, "bbb-val-1": 1, "bbb-val-2": 1}, seenKeys)
 	seenMutex.Unlock()
 }
+
+// A Pub whose session was unsubscribed after the caller's Sub (a purge in
+// between) opens the session again instead of dropping the value.
+func TestPubAfterUnsubReopensSession(t *testing.T) {
+	seen := make(chan string, 10)
+	callback := func(key string, ch <-chan interface{}) {
+		for msg := range ch {
+			seen <- fmt.Sprintf("%s-%s", key, msg)
+		}
+	}
+	manager := New(zap.NewNop(), callback)
+
+	manager.Sub("aaa")
+	manager.Unsub("aaa")
+	manager.Pub("aaa", "val-1")
+	manager.Pub("never-subscribed", "val-2")
+
+	got := []string{<-seen, <-seen}
+	assert.ElementsMatch(t, []string{"aaa-val-1", "never-subscribed-val-2"}, got)
+}

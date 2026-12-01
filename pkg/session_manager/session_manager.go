@@ -97,11 +97,13 @@ func (manager *SessionManager) processSubCommand(key string) {
 
 func (manager *SessionManager) processPubCommand(key string, value interface{}) {
 	ch, found := manager.channels[key]
-	if found {
-		ch <- value
-	} else {
-		manager.logger.Warn("Channel for publishing does not exist", zap.String("key", key))
+	if !found {
+		// The session was unsubscribed between the caller's Sub and Pub, for
+		// example by a purge. Open it again rather than lose the value.
+		manager.processSubCommand(key)
+		ch = manager.channels[key]
 	}
+	ch <- value
 }
 
 func (manager *SessionManager) processUnsubCommand(key string) {
