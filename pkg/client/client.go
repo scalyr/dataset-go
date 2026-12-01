@@ -551,6 +551,9 @@ func (client *DataSetClient) getRetryAfter(response *http.Response, def time.Dur
 	afterS, errS := strconv.ParseInt(after, 10, 64)
 	if errS == nil {
 		// compare in seconds, so that a huge value cannot overflow Duration
+		if afterS <= 0 {
+			return now, true
+		}
 		if afterS > int64(maxWait/time.Second) {
 			return now.Add(maxWait), true
 		}

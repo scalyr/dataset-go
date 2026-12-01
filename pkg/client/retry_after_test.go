@@ -53,6 +53,7 @@ func TestGetRetryAfterIsClamped(t *testing.T) {
 		{"seconds above the limit", "99999999", maxElapsed, true},
 		{"seconds overflowing a Duration", "99999999999999", maxElapsed, true},
 		{"negative seconds", "-5", 0, true},
+		{"negative seconds overflowing a Duration", "-9223372036854775000", 0, true},
 		{"date within the limit", time.Now().Add(5 * time.Second).UTC().Format(time.RFC1123), 5 * time.Second, true},
 		{"far-future date", time.Now().AddDate(10, 0, 0).UTC().Format(time.RFC1123), maxElapsed, true},
 		{"past date", time.Now().AddDate(-1, 0, 0).UTC().Format(time.RFC1123), 0, true},
@@ -71,8 +72,9 @@ func TestGetRetryAfterIsClamped(t *testing.T) {
 			after := time.Now()
 
 			assert.Equal(t, tc.specified, specified)
-			// RFC1123 dates have a resolution of one second
-			assert.WithinRange(t, got, before.Add(tc.offset).Add(-time.Second), after.Add(tc.offset).Add(time.Second))
+			// RFC1123 dates have a resolution of one second, and the header was
+			// built before this subtest started
+			assert.WithinRange(t, got, before.Add(tc.offset).Add(-2*time.Second), after.Add(tc.offset).Add(time.Second))
 			assert.False(t, got.After(after.Add(maxElapsed)), "never later than RetryMaxElapsedTime")
 		})
 	}
