@@ -20,6 +20,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"strconv"
 	"time"
 
 	"github.com/scalyr/dataset-go/pkg/buffer_config"
@@ -44,8 +45,15 @@ const (
 	TooMuch
 )
 
+var addStatusNames = [...]string{"Added", "Skipped", "TooMuch"}
+
+// String returns the name of the status, or "AddStatus(N)" for a value outside
+// the defined ones.
 func (s AddStatus) String() string {
-	return [...]string{"Added", "Skipped", "TooMuch"}[s]
+	if int(s) < len(addStatusNames) {
+		return addStatusNames[s]
+	}
+	return "AddStatus(" + strconv.Itoa(int(s)) + ")"
 }
 
 // Buffer represent a batch of Events grouped under certain session.

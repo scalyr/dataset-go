@@ -18,6 +18,7 @@ package buffer
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -452,4 +453,13 @@ func TestZapStats(t *testing.T) {
 	assert.Equal(t, zap.Int32("events", 1), stats[4])
 	assert.Equal(t, zap.Int32("bufferLength", 646), stats[5])
 	assert.Equal(t, zap.Float64("bufferRatio", float64(646)/ShouldSentBufferSize), stats[6])
+}
+
+// An AddStatus outside the defined values must not index out of range.
+func TestAddStatusStringOutOfRange(t *testing.T) {
+	assert.Equal(t, "Skipped", Skipped.String())
+	assert.Equal(t, "TooMuch", TooMuch.String())
+	for _, s := range []AddStatus{3, 42, 255} {
+		assert.Equal(t, fmt.Sprintf("AddStatus(%d)", s), s.String())
+	}
 }
