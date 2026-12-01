@@ -19,6 +19,7 @@ package client
 import (
 	"crypto/md5"
 	"encoding/hex"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -85,6 +86,15 @@ func TestSessionKeyForOtherValues(t *testing.T) {
 	}
 	// a string never shares a key with a value that encodes the same
 	for _, pair := range [][2]interface{}{{"42", 42}, {"true", true}, {"[1]", []interface{}{1}}, {"null", nil}, {"4.2", 4.2}} {
+		assert.NotEqual(t, keyOf(t, groupBy, map[string]interface{}{"v": pair[0]}), keyOf(t, groupBy, map[string]interface{}{"v": pair[1]}), "%v", pair)
+	}
+	// nor does a crafted string that starts with the marker
+	for _, pair := range [][2]interface{}{
+		{"___JSON___42", 42},
+		{"___JSON___true", true},
+		{"___JSON___UNENCODABLE", math.NaN()},
+		{"___JSON___S42", "___JSON___42"},
+	} {
 		assert.NotEqual(t, keyOf(t, groupBy, map[string]interface{}{"v": pair[0]}), keyOf(t, groupBy, map[string]interface{}{"v": pair[1]}), "%v", pair)
 	}
 	// distinct values of one type get distinct keys
