@@ -85,6 +85,9 @@ type Statistics struct {
 // If meter is not nil, then Open Telemetry is used for collecting metrics
 // as well.
 func NewStatistics(config *meter_config.MeterConfig, logger *zap.Logger) (*Statistics, error) {
+	if logger == nil {
+		logger = zap.NewNop()
+	}
 	logger.Info("Initialising statistics")
 	statistics := &Statistics{
 		addEventsEntered: atomic.Uint64{},

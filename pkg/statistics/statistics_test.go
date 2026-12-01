@@ -28,6 +28,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/metric"
 )
 
 var (
@@ -345,4 +346,20 @@ func TestExportNoTraffic(t *testing.T) {
 	assert.Equal(t, exp.Transfer.SuccessRate(), float64(0))
 	assert.Equal(t, exp.Transfer.ThroughputBpS(), float64(0))
 	assert.Equal(t, exp.Transfer.AvgBufferBytes(), float64(0))
+}
+
+func TestNewStatisticsWithoutLoggerOrMeter(t *testing.T) {
+	var nilMeter metric.Meter
+	for name, cfg := range map[string]*meter_config.MeterConfig{
+		"nil config":    nil,
+		"nil pointer":   meter_config.NewMeterConfig(nil, "e", "n"),
+		"nil interface": meter_config.NewMeterConfig(&nilMeter, "e", "n"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			stats, err := NewStatistics(cfg, nil)
+			require.NoError(t, err)
+			stats.EventsEnqueuedAdd(1)
+			assert.Equal(t, uint64(1), stats.EventsEnqueued())
+		})
+	}
 }
