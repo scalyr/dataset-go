@@ -703,7 +703,7 @@ func TestAddEventsLargeEventThatNeedEscaping(t *testing.T) {
 			"0": 990000,
 			"7": 995000,
 			"2": 999000,
-			"5": 6,
+			"5": 128891,
 		}
 
 		expectedAttrs := add_events.EventAttrs{

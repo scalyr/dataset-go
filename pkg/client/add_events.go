@@ -241,8 +241,9 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 			if buf.ShouldSendSize() {
 				buf = publish(key, buf)
 			}
-			// buf is empty here, so the Thread or Log alone exceeds LimitBufferSize.
-			// Unlike events they are not trimmed, so the bundle can never be sent.
+			// buf is empty here, so the bundle can never be sent: its Thread or
+			// Log alone exceeds LimitBufferSize (they are not trimmed), or its
+			// event is still too large after trimming.
 			if added == buffer.TooMuch {
 				client.Logger.Error(oversizedBundleDroppedMsg, append(buf.ZapStats(), zap.String("key", key))...)
 				client.statistics.EventsDroppedAdd(1)

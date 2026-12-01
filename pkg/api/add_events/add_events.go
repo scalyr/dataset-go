@@ -18,9 +18,9 @@ package add_events
 
 import (
 	"encoding/json"
-	"math"
 	"net/http"
 	"sort"
+	"unicode/utf8"
 
 	"github.com/scalyr/dataset-go/pkg/api/request"
 	"github.com/scalyr/dataset-go/pkg/api/response"
@@ -101,11 +101,17 @@ func (response *AddEventsResponse) SetResponseObj(resp *http.Response) {
 func TrimAttrs(attrs map[string]interface{}, remaining int) map[string]interface{} {
 	keys := make([]string, 0, len(attrs))
 	lengths := make(map[string]int)
+	// keyLens holds the escaped length of each key, without the quotes. JSON
+	// escaping can make a key up to 6 times longer than its raw bytes, and a
+	// budget based on len(key) lets the trimmed event overflow the buffer.
+	keyLens := make(map[string]int, len(attrs))
 
 	for key, value := range attrs {
 		keys = append(keys, key)
 		ser, _ := json.Marshal(value)
 		lengths[key] = len(ser)
+		keySer, _ := json.Marshal(key)
+		keyLens[key] = len(keySer) - 2
 	}
 
 	sort.SliceStable(keys, func(i, j int) bool {
@@ -115,12 +121,13 @@ func TrimAttrs(attrs map[string]interface{}, remaining int) map[string]interface
 	newAttrs := make(map[string]interface{})
 
 	for _, key := range keys {
-		rowLen := len(key) + lengths[key] + 7
+		keyLen := keyLens[key]
+		rowLen := keyLen + lengths[key] + 7
 		if rowLen < remaining {
 			newAttrs[key] = attrs[key]
 			remaining -= rowLen
 		} else {
-			if len(key)+7 > remaining {
+			if keyLen+7 > remaining {
 				/* TODO: IMP - Log this info
 				add_events.Logger.Error(
 					"Event attribute too long - just key - skipping",
@@ -132,31 +139,8 @@ func TrimAttrs(attrs map[string]interface{}, remaining int) map[string]interface
 			} else {
 				if s, ok := attrs[key].(string); ok {
 					// there is some additional overhead for key, {}, "
-					trimmedS := ""
-
-					useLength := remaining - 7 - len(key)
-					lenSer := 0
-					for {
-						// when use should use less than 0, we should use
-						// empty string instead
-						// this also prevents infinite loop
-						if useLength <= 0 {
-							trimmedS = ""
-							lenSer = 0
-							break
-						}
-						keepLen := int64(math.Min(float64(len(s)), float64(useLength)))
-						trimmedS = s[:keepLen]
-						ser, _ := json.Marshal(trimmedS)
-						lenSer = len(ser)
-						over := lenSer - remaining
-						// if it's longer, trim and try it serialize again
-						if over > 0 {
-							useLength -= over
-						} else {
-							break
-						}
-					}
+					// the escaped value must fit into what is left after the key
+					trimmedS := s[:escapedPrefixLen(s, remaining-7-keyLen)]
 
 					newAttrs[key] = trimmedS
 					remaining = 0
@@ -165,7 +149,7 @@ func TrimAttrs(attrs map[string]interface{}, remaining int) map[string]interface
 						"Event attribute too long - trimming",
 						zap.String("key", key),
 						zap.Int("originalLen", lengths[key]),
-						zap.Int("serialisedLen", lenSer),
+						zap.Int("serialisedLen", len(trimmedS)),
 						zap.Int("newLen", len(trimmedS)),
 						zap.Int("remaining", remaining),
 					)
@@ -183,4 +167,62 @@ func TrimAttrs(attrs map[string]interface{}, remaining int) map[string]interface
 		}
 	}
 	return newAttrs
+}
+
+// Costs of the characters whose JSON encoding differs between encoding/json
+// versions (Go 1.26 writes invalid UTF-8 as the 6-byte \ufffd escape, Go 1.27
+// as the 3-byte U+FFFD). They are measured once from the encoder in use.
+var (
+	jsonCostInvalidByte = jsonEscapedLen("\xff")
+	jsonCostLineSep     = jsonEscapedLen("\u2028")
+	jsonCostBackspace   = jsonEscapedLen("\b")
+	jsonCostFormFeed    = jsonEscapedLen("\f")
+)
+
+// jsonEscapedLen returns the length of s inside a JSON string, without quotes.
+func jsonEscapedLen(s string) int {
+	ser, _ := json.Marshal(s)
+	return len(ser) - 2
+}
+
+// escapedPrefixLen returns the length of the longest prefix of s that ends on a
+// rune boundary and takes at most budget bytes inside a JSON string, as
+// encoding/json writes it. It is a single pass, so trimming a large value does
+// not marshal it again and again.
+func escapedPrefixLen(s string, budget int) int {
+	used := 0
+	for i := 0; i < len(s); {
+		cost, size := 0, 1
+		if b := s[i]; b < utf8.RuneSelf {
+			switch {
+			case b == '\b':
+				cost = jsonCostBackspace
+			case b == '\f':
+				cost = jsonCostFormFeed
+			case b == '"' || b == '\\' || b == '\n' || b == '\r' || b == '\t':
+				cost = 2
+			case b < 0x20 || b == '<' || b == '>' || b == '&':
+				cost = 6
+			default:
+				cost = 1
+			}
+		} else {
+			var r rune
+			r, size = utf8.DecodeRuneInString(s[i:])
+			switch {
+			case r == utf8.RuneError && size == 1:
+				cost = jsonCostInvalidByte
+			case r == '\u2028' || r == '\u2029':
+				cost = jsonCostLineSep
+			default:
+				cost = size
+			}
+		}
+		if used+cost > budget {
+			return i
+		}
+		used += cost
+		i += size
+	}
+	return len(s)
 }

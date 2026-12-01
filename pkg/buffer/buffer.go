@@ -174,7 +174,7 @@ func (buffer *Buffer) AddBundle(bundle *add_events.EventBundle) (AddStatus, erro
 		if addL == Added {
 			buffer.removeLog(bundle.Log)
 		}
-		return Skipped, fmt.Errorf("cannot add Event: %w", errL)
+		return Skipped, fmt.Errorf("cannot add Event: %w", errE)
 	}
 	if addE == TooMuch {
 		if addT == Added {
@@ -272,9 +272,7 @@ func (buffer *Buffer) addEvent(event *add_events.Event) (AddStatus, error) {
 	}
 
 	if buffer.canAppend(eventSer) {
-		buffer.events = append(buffer.events, event)
-		buffer.lenEvents += int32(len(eventSer) + 1)
-		buffer.countEvents += 1
+		buffer.appendEvent(event, eventSer)
 		return Added, nil
 	} else {
 		if buffer.countEvents == 0 {
@@ -282,10 +280,26 @@ func (buffer *Buffer) addEvent(event *add_events.Event) (AddStatus, error) {
 			if trimmed == nil {
 				return TooMuch, fmt.Errorf("objects Thread or Log is too large, cannot fix here")
 			}
-			return buffer.addEvent(trimmed)
+			// Add the trimmed event once. Trimming it again gives the same
+			// result, so recursing here would never end.
+			trimmedSer, err := json.Marshal(*trimmed)
+			if err != nil {
+				return Skipped, fmt.Errorf("AddEvent cannot convert trimmed event to JSON: %w", err)
+			}
+			if !buffer.canAppend(trimmedSer) {
+				return TooMuch, nil
+			}
+			buffer.appendEvent(trimmed, trimmedSer)
+			return Added, nil
 		}
 		return TooMuch, nil
 	}
+}
+
+func (buffer *Buffer) appendEvent(event *add_events.Event, eventSer []byte) {
+	buffer.events = append(buffer.events, event)
+	buffer.lenEvents += int32(len(eventSer) + 1)
+	buffer.countEvents += 1
 }
 
 func (buffer *Buffer) trimEvent(event *add_events.Event) *add_events.Event {
