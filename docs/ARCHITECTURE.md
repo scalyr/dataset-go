@@ -54,7 +54,7 @@ between brackets points to the previous points):
   * `I2.4` - subscriber 2 - each session sender reads individual Buffers (batched events) from the BufferPerSessionTopic and sends them into DataSet API server (`D1`)
 * `I3` - each session has its own go routine (`I2.1`)
 * `I4` - each session has with it associated several entries in support data structures, it's not associated with any network connection
-* `I5` - the number of open sessions is capped (`MaxSessions`, default 50K, `D4`). The senders choose the values of the grouping fields (`C2.1`), and each session costs a goroutine and a buffer (`I3`, `I4`). Events that would open a session above the cap are dropped and counted (`EventsDropped`), and existing sessions are not affected
+* `I5` - the number of open sessions is capped (`MaxSessions`, default 50K, `D4`). The senders choose the values of the grouping fields (`C2.1`), and each session costs a goroutine and a buffer (`I3`, `I4`). Events that would open a session above the cap are dropped and counted (`EventsDropped`). Existing sessions are not affected, but while the cap is reached, events for new values are dropped too, until idle sessions are purged (`PurgeOlderThan`)
 
 ```mermaid
 graph TB

@@ -57,8 +57,10 @@ type Option func(*SessionManager)
 // WithMaxSessions limits the number of sessions open at the same time. A Pub
 // that would open another session is not delivered: onRejected is called with
 // its key and value instead. onRejected runs on the manager's goroutine, so it
-// must not block or call back into the manager. maxSessions <= 0 means no
-// limit.
+// must not block or call back into the manager. With a nil onRejected the
+// value is discarded silently. maxSessions <= 0 means no limit. The limit
+// counts subscribed keys: a session that was just unsubscribed frees its slot
+// at once, even while its goroutine still finishes its last buffer.
 func WithMaxSessions(maxSessions int, onRejected func(key string, value interface{})) Option {
 	return func(manager *SessionManager) {
 		manager.maxSessions = maxSessions
