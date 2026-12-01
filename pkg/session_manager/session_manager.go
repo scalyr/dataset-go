@@ -73,7 +73,8 @@ func (manager *SessionManager) Sub(key string) {
 	manager.operations <- command{op: Sub, key: key}
 }
 
-// Pub publishes a value to a channel key
+// Pub sends value to the session for key. If the session does not exist, for
+// example because it was unsubscribed after the caller's Sub, it is opened.
 func (manager *SessionManager) Pub(key string, value interface{}) {
 	manager.operations <- command{op: Pub, key: key, value: value}
 }
