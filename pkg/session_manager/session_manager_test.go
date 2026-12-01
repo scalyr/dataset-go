@@ -141,15 +141,20 @@ func TestMaxSessionsZeroMeansNoLimit(t *testing.T) {
 }
 
 // Close ends every session, so their callbacks return, and stops the manager.
-// Nothing called after Close may block.
+// Nothing called after Close may block, and every value is either delivered or
+// reported as dropped, exactly once.
 func TestCloseEndsSessionsAndRejectsLaterPubs(t *testing.T) {
 	var (
-		mu      sync.Mutex
-		ended   []string
-		dropped []string
+		mu        sync.Mutex
+		ended     []string
+		delivered []string
+		dropped   []string
 	)
 	callback := func(key string, ch <-chan interface{}) {
-		for range ch {
+		for msg := range ch {
+			mu.Lock()
+			delivered = append(delivered, fmt.Sprintf("%s-%s", key, msg))
+			mu.Unlock()
 		}
 		mu.Lock()
 		defer mu.Unlock()
@@ -183,7 +188,9 @@ func TestCloseEndsSessionsAndRejectsLaterPubs(t *testing.T) {
 	mu.Lock()
 	defer mu.Unlock()
 	assert.ElementsMatch(t, []string{"aaa", "bbb"}, ended)
-	assert.Equal(t, []string{"ccc-val-2"}, dropped)
+	// a value the manager was still handing over when Close came is dropped
+	assert.ElementsMatch(t, []string{"aaa-val-1", "bbb-val-1", "ccc-val-2"}, append(delivered, dropped...))
+	assert.Contains(t, dropped, "ccc-val-2")
 }
 
 // Without WithOnClosed, a Pub after Close is discarded without blocking.
@@ -202,4 +209,42 @@ func TestPubAfterCloseWithoutCallback(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("Pub blocked after Close")
 	}
+}
+
+// The manager can be blocked handing a value to a session that is busy, for
+// example waiting for a slow request to finish. Close must not wait for it:
+// the value is reported as not delivered.
+func TestCloseDoesNotWaitForBusySession(t *testing.T) {
+	received := make(chan struct{})
+	release := make(chan struct{})
+	callback := func(_ string, ch <-chan interface{}) {
+		<-ch
+		close(received)
+		<-release
+		for range ch {
+		}
+	}
+	dropped := make(chan string, 1)
+	manager := New(zap.NewNop(), callback, WithOnClosed(func(key string, value interface{}) {
+		dropped <- fmt.Sprintf("%s-%s", key, value)
+	}))
+	manager.Pub("aaa", "val-1")
+	<-received
+	// the manager takes this Pub and then blocks, as the session is busy
+	manager.Pub("aaa", "val-2")
+
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		manager.Close()
+	}()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close waited for a busy session")
+	}
+	assert.Equal(t, "aaa-val-2", <-dropped)
+
+	close(release)
+	manager.Wait()
 }

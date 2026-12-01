@@ -348,6 +348,9 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 		case msg, ok := <-eventsChannel:
 			// client.Logger.Debug("Processing message for key", zap.String("key", key))
 			if !ok {
+				// closed by the session manager's Close. Shutdown may have
+				// closed eventsProcessingDone too, and select picks either.
+				publish(key, buf)
 				return
 			}
 			event, ok := msg.(EventWithMeta)

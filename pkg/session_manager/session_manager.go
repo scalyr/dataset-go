@@ -30,10 +30,9 @@ type (
 type Operation string
 
 const (
-	Sub     Operation = "sub"
-	Pub     Operation = "pub"
-	Unsub   Operation = "unsub"
-	closeOp Operation = "close"
+	Sub   Operation = "sub"
+	Pub   Operation = "pub"
+	Unsub Operation = "unsub"
 )
 
 // command represents command used to communicate within the session manager
@@ -53,6 +52,9 @@ type SessionManager struct {
 	maxSessions   int
 	onRejected    func(key string, value interface{})
 	onClosed      func(key string, value interface{})
+	// closed by Close, and seen by processCommands even while it is blocked
+	// handing a value to a session
+	closing chan struct{}
 	// closed when processCommands has returned
 	done      chan struct{}
 	closeOnce sync.Once
@@ -96,6 +98,7 @@ func New(
 		channels:      make(map[string]chan interface{}),
 		logger:        logger,
 		operations:    make(chan command),
+		closing:       make(chan struct{}),
 		done:          make(chan struct{}),
 	}
 	for _, opt := range opts {
@@ -130,12 +133,14 @@ func (manager *SessionManager) Unsub(key string) {
 }
 
 // Close closes every session channel, so each callback can finish, and stops
-// the manager's goroutine. It returns once that goroutine has stopped. After
+// the manager's goroutine. It returns once that goroutine has stopped, without
+// waiting for a session that is busy: a value the manager was handing to one is
+// reported to the WithOnClosed function instead. After
 // Close, Sub and Unsub do nothing, and Pub reports the value to the WithOnClosed
 // function. Calling Close more than once is fine.
 func (manager *SessionManager) Close() {
 	manager.closeOnce.Do(func() {
-		manager.send(command{op: closeOp})
+		close(manager.closing)
 	})
 	<-manager.done
 }
@@ -193,7 +198,13 @@ func (manager *SessionManager) processPubCommand(key string, value interface{}) 
 		manager.processSubCommand(key)
 		ch = manager.channels[key]
 	}
-	ch <- value
+	select {
+	case ch <- value:
+	case <-manager.closing:
+		if manager.onClosed != nil {
+			manager.onClosed(key, value)
+		}
+	}
 }
 
 func (manager *SessionManager) processUnsubCommand(key string) {
@@ -215,7 +226,13 @@ func (manager *SessionManager) processClose() {
 
 func (manager *SessionManager) processCommands() {
 	for {
-		cmd := <-manager.operations
+		var cmd command
+		select {
+		case cmd = <-manager.operations:
+		case <-manager.closing:
+			manager.processClose()
+			return
+		}
 		// manager.logger.Debug("SessionManager - processCommands - START", zap.String("cmd", cmd.op), zap.String("key", cmd.key))
 		switch cmd.op {
 		case Sub:
@@ -224,9 +241,6 @@ func (manager *SessionManager) processCommands() {
 			manager.processUnsubCommand(cmd.key)
 		case Pub:
 			manager.processPubCommand(cmd.key, cmd.value)
-		case closeOp:
-			manager.processClose()
-			return
 		}
 		// manager.logger.Debug("SessionManager - processCommands - END", zap.String("cmd", cmd.op), zap.String("key", cmd.key))
 	}
