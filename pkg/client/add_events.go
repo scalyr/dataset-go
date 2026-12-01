@@ -43,6 +43,7 @@ const (
 	errMsgUnableToSentRequest   = "unable to send request"
 	errMsgUnableToReadResponse  = "unable to read response"
 	errMsgUnableToParseResponse = "unable to parse response"
+	errMsgAlreadyShutDown       = "client is already shut down"
 	oversizedBundleDroppedMsg   = "Bundle does not fit into an empty buffer, dropping it"
 )
 
@@ -380,8 +381,11 @@ func (client *DataSetClient) Shutdown() error {
 	// start measuring processing time
 	processingStart := time.Now()
 
-	// mark as finished to prevent processing of further events
-	client.finished.Store(true)
+	// mark as finished to prevent processing of further events. Only the
+	// first call shuts down: the steps below close channels.
+	if !client.finished.CompareAndSwap(false, true) {
+		return errors.New(errMsgAlreadyShutDown)
+	}
 
 	// log statistics when finish was called
 	client.logStatistics()
