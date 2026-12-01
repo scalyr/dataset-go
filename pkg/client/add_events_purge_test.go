@@ -21,6 +21,7 @@ import (
 	"net/http/httptest"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -64,23 +65,33 @@ func TestPurgeRacingPubDoesNotDeadlock(t *testing.T) {
 	var (
 		once      sync.Once
 		racingErr = make(chan error, 1)
+		// set once the first AddEvents has returned, so the hook does not
+		// mistake its late counter update for the racing one
+		baseline atomic.Uint64
 	)
 	client.beforePurgeHook = func(string) {
 		once.Do(func() {
-			enqueued := client.statistics.EventsEnqueued()
+			if !waitFor(t, 10*time.Second, func() bool { return baseline.Load() > 0 }) {
+				t.Error("the first AddEvents did not return")
+				return
+			}
+			enqueued := baseline.Load()
 			go func() {
 				racingErr <- client.AddEvents([]*add_events.EventBundle{smallBundle("during purge")})
 			}()
 			// AddEvents counts the event only after the session manager has
 			// taken the Pub, so from here on the manager is waiting for this
 			// session to read its channel.
-			assert.True(t, waitFor(t, 10*time.Second, func() bool {
+			if !waitFor(t, 10*time.Second, func() bool {
 				return client.statistics.EventsEnqueued() > enqueued
-			}), "the racing AddEvents never reached the session manager")
+			}) {
+				t.Error("the racing AddEvents never reached the session manager")
+			}
 		})
 	}
 
 	require.NoError(t, client.AddEvents([]*add_events.EventBundle{smallBundle("before purge")}))
+	baseline.Store(client.statistics.EventsEnqueued())
 
 	select {
 	case err := <-racingErr:
