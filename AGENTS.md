@@ -146,9 +146,6 @@ GitHub Actions are pinned to commit SHAs with a `# vX.Y.Z` comment, and `zizmor`
 
 Delete an entry when its ticket is done.
 
-- DPDV-20058: `processEvents` (`pkg/client/add_events.go`) calls
-  `Logger.Fatal("Bundle was not added for second time!")`. That exits the host process when a
-  bundle's Thread or Log alone exceeds the buffer limit.
 - DPDV-20230: there are no Go benchmarks and no `bench-compare` target yet.
 - DPDV-20231: on `windows-latest` the stress steps run under `pwsh`, which does not execute the `.sh`
   script. The step passes with no output, so a green Windows stress job proves nothing.

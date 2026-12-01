@@ -41,6 +41,7 @@ const (
 	errMsgUnableToSentRequest   = "unable to send request"
 	errMsgUnableToReadResponse  = "unable to read response"
 	errMsgUnableToParseResponse = "unable to parse response"
+	oversizedBundleDroppedMsg   = "Bundle does not fit into an empty buffer, dropping it"
 )
 
 /*
@@ -240,8 +241,10 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 			if buf.ShouldSendSize() {
 				buf = publish(key, buf)
 			}
+			// buf is empty here, so the Thread or Log alone exceeds LimitBufferSize.
+			// Unlike events they are not trimmed, so the bundle can never be sent.
 			if added == buffer.TooMuch {
-				client.Logger.Fatal("Bundle was not added for second time!", buf.ZapStats()...)
+				client.Logger.Error(oversizedBundleDroppedMsg, append(buf.ZapStats(), zap.String("key", key))...)
 				client.statistics.EventsDroppedAdd(1)
 				return buf
 			}
