@@ -33,7 +33,9 @@ import (
 
 // goroutinesOf returns the stacks of the goroutines whose stack shows one of
 // addrs, the client and its session manager. The receiver is the first
-// argument of their functions, so a stack trace prints it.
+// argument of their functions, so a stack trace prints it. This is best effort:
+// a goroutine that holds the client only through a closure is not found, which
+// is why the test first checks that it finds the ones it expects.
 func goroutinesOf(addrs ...string) []string {
 	buf := make([]byte, 1<<20)
 	for {
@@ -56,6 +58,22 @@ func goroutinesOf(addrs ...string) []string {
 	return found
 }
 
+// pollStacks waits on a ticker, with a deadline, until done holds for the
+// number of goroutines of addrs.
+func pollStacks(t *testing.T, addrs []string, done func(int) bool, failure string) {
+	t.Helper()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	deadline := time.After(10 * time.Second)
+	for found := goroutinesOf(addrs...); !done(len(found)); found = goroutinesOf(addrs...) {
+		select {
+		case <-tick.C:
+		case <-deadline:
+			t.Fatalf("%s: %d goroutines\n%s", failure, len(found), strings.Join(found, "\n\n"))
+		}
+	}
+}
+
 // The collector creates and shuts down clients when its config is reloaded, so
 // every goroutine a client starts must stop once Shutdown returns. Other tests
 // leave clients running, so this looks for this client's goroutines only.
@@ -73,21 +91,11 @@ func TestShutdownStopsAllGoroutines(t *testing.T) {
 		bundleForHost("host-2", "host-2"),
 		bundleForHost("host-3", "host-3"),
 	}))
-	// the sweeper, mainLoop, the manager and three sessions
-	require.GreaterOrEqual(t, len(goroutinesOf(addrs...)), 6)
+	// the sweeper, mainLoop, the manager and three sessions. A session's
+	// goroutine may not have started yet when AddEvents returns.
+	pollStacks(t, addrs, func(n int) bool { return n >= 6 }, "the client's goroutines were not found")
 	require.NoError(t, client.Shutdown())
-
-	var left []string
-	tick := time.NewTicker(10 * time.Millisecond)
-	defer tick.Stop()
-	deadline := time.After(10 * time.Second)
-	for left = goroutinesOf(addrs...); len(left) > 0; left = goroutinesOf(addrs...) {
-		select {
-		case <-tick.C:
-		case <-deadline:
-			t.Fatalf("%d goroutines left after Shutdown:\n%s", len(left), strings.Join(left, "\n\n"))
-		}
-	}
+	pollStacks(t, addrs, func(n int) bool { return n == 0 }, "goroutines left after Shutdown")
 	rec.mu.Lock()
 	defer rec.mu.Unlock()
 	assert.ElementsMatch(t, []string{"host-1", "host-2", "host-3"}, rec.messages)
@@ -116,6 +124,7 @@ func TestSessionPublishesBufferWhenChannelCloses(t *testing.T) {
 	cfg := newDataSetConfig(server.URL, *newBufferSettings(), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
 	require.NoError(t, err)
+	defer func() { assert.NoError(t, client.Shutdown()) }()
 
 	bundle := bundleForHost("host-1", "buffered")
 	event := NewEventWithMeta(bundle, cfg.BufferSettings.GroupBy, client.serverHost, false)

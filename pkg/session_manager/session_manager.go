@@ -79,8 +79,10 @@ func WithMaxSessions(maxSessions int, onRejected func(key string, value interfac
 }
 
 // WithOnClosed sets the function called with the key and value of a Pub that
-// arrives after Close. Such a value is not delivered. With no function set, it
-// is discarded silently.
+// is not delivered because of Close: one that arrives after Close, or one the
+// manager was still handing to a session when Close started. It may run on the
+// manager's goroutine, so it must not block or call back into the manager.
+// With no function set, such a value is discarded silently.
 func WithOnClosed(onClosed func(key string, value interface{})) Option {
 	return func(manager *SessionManager) {
 		manager.onClosed = onClosed
@@ -135,9 +137,9 @@ func (manager *SessionManager) Unsub(key string) {
 // Close closes every session channel, so each callback can finish, and stops
 // the manager's goroutine. It returns once that goroutine has stopped, without
 // waiting for a session that is busy: a value the manager was handing to one is
-// reported to the WithOnClosed function instead. After
-// Close, Sub and Unsub do nothing, and Pub reports the value to the WithOnClosed
-// function. Calling Close more than once is fine.
+// reported to the WithOnClosed function instead. After Close, Sub and Unsub do
+// nothing, and Pub reports the value to the WithOnClosed function. Calling
+// Close more than once is fine.
 func (manager *SessionManager) Close() {
 	manager.closeOnce.Do(func() {
 		close(manager.closing)
