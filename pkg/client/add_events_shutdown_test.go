@@ -29,18 +29,32 @@ import (
 )
 
 // Shutdown closes internal channels, so a second call must not run it again.
-func TestShutdownTwiceReturnsError(t *testing.T) {
+// It is a no-op that only warns.
+func TestShutdownTwiceIsNoOp(t *testing.T) {
 	rec := &oversizedRecorder{}
 	server := httptest.NewServer(rec.handler(t))
 	defer server.Close()
 
 	cfg := newDataSetConfig(server.URL, *newBufferSettings(), *newDataSetServerHostSettings())
-	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
+	logs := &logRecorder{}
+	client, err := NewClient(cfg, &http.Client{}, logs.logger(), nil, nil)
 	require.NoError(t, err)
 	require.NoError(t, client.AddEvents([]*add_events.EventBundle{smallBundle("only")}))
 
 	require.NoError(t, client.Shutdown())
-	assert.EqualError(t, client.Shutdown(), errMsgAlreadyShutDown)
+	assert.NoError(t, client.Shutdown())
+	begins, warnings := 0, 0
+	for _, e := range logs.entries(t) {
+		switch e["msg"] {
+		case "Shutting down - BEGIN":
+			begins++
+		case errMsgAlreadyShutDown:
+			warnings++
+			assert.Equal(t, "warn", e["level"])
+		}
+	}
+	assert.Equal(t, 1, begins)
+	assert.Equal(t, 1, warnings)
 	// AddEvents after Shutdown is still rejected
 	assert.Error(t, client.AddEvents([]*add_events.EventBundle{smallBundle("late")}))
 
@@ -49,32 +63,33 @@ func TestShutdownTwiceReturnsError(t *testing.T) {
 	assert.Equal(t, []string{"only"}, rec.messages)
 }
 
-// Concurrent calls: exactly one shuts down, the others get the error.
+// Concurrent calls: exactly one shuts down, the others return at once.
 func TestShutdownConcurrentlyRunsOnce(t *testing.T) {
+	logs := &logRecorder{}
 	cfg := newDataSetConfig("https://example.com", *newBufferSettings(), *newDataSetServerHostSettings())
-	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
+	client, err := NewClient(cfg, &http.Client{}, logs.logger(), nil, nil)
 	require.NoError(t, err)
 
 	const callers = 8
-	errs := make(chan error, callers)
 	var wg sync.WaitGroup
 	for range callers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			errs <- client.Shutdown()
+			assert.NoError(t, client.Shutdown())
 		}()
 	}
 	wg.Wait()
-	close(errs)
 
-	succeeded := 0
-	for err := range errs {
-		if err == nil {
-			succeeded++
-		} else {
-			assert.EqualError(t, err, errMsgAlreadyShutDown)
+	begins, warnings := 0, 0
+	for _, e := range logs.entries(t) {
+		switch e["msg"] {
+		case "Shutting down - BEGIN":
+			begins++
+		case errMsgAlreadyShutDown:
+			warnings++
 		}
 	}
-	assert.Equal(t, 1, succeeded)
+	assert.Equal(t, 1, begins)
+	assert.Equal(t, callers-1, warnings)
 }
