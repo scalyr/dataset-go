@@ -1,6 +1,9 @@
 name: Unit Tests
 
 on:
+  # The merge queue on main needs this; see scripts/check-merge-group.sh.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
       - main
