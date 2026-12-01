@@ -17,9 +17,11 @@
 package client
 
 import (
+	"bytes"
 	"crypto/md5"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -638,7 +640,13 @@ func (client *DataSetClient) apiCall(req *http.Request, response response.Respon
 		return fmt.Errorf("%s: %w", errMsgUnableToReadResponse, err)
 	}
 
-	err = json.Unmarshal(responseBody, &response)
+	// Unmarshal into the concrete value, not a pointer to the interface: a
+	// `null` body would set the interface to nil. A `null` body into the value
+	// is a no-op that would pass as a response with no status, so reject it.
+	err = json.Unmarshal(responseBody, response)
+	if err == nil && bytes.Equal(bytes.TrimSpace(responseBody), []byte("null")) {
+		err = errors.New("response is null")
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w, url: %s, status: %d, response: %s", errMsgUnableToParseResponse, err, client.addEventsEndpointUrl, resp.StatusCode, truncateText(string(responseBody), 1000))
 	}
