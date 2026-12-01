@@ -18,6 +18,7 @@ package buffer
 
 import (
 	"math"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -26,14 +27,24 @@ import (
 	"github.com/scalyr/dataset-go/pkg/api/add_events"
 )
 
+// asInt converts a test size to int. On a 32-bit target, int cannot hold a
+// size beyond math.MaxInt32, so such a size cannot occur and the test skips.
+func asInt(t *testing.T, v uint64) int {
+	t.Helper()
+	if strconv.IntSize < 64 && v > math.MaxInt32 {
+		t.Skip("int is 32 bits wide here")
+	}
+	return int(v)
+}
+
 // Sizes beyond math.MaxInt32 used to wrap when converted to int32: 4 GiB + 5
 // became 5, so the check passed. Allocating gigabytes in a test is not
 // practical, so these drive the size bookkeeping directly.
 func TestFitsInBufferDoesNotWrap(t *testing.T) {
 	cases := []struct {
 		name string
-		used int
-		n    int
+		used uint64
+		n    uint64
 		fits bool
 	}{
 		{"empty buffer, small data", 0, 10, true},
@@ -48,7 +59,7 @@ func TestFitsInBufferDoesNotWrap(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.fits, fitsInBuffer(tc.used, tc.n))
+			assert.Equal(t, tc.fits, fitsInBuffer(asInt(t, tc.used), asInt(t, tc.n)))
 		})
 	}
 }
@@ -57,7 +68,7 @@ func TestFitsInBufferDoesNotWrap(t *testing.T) {
 func TestHugeSessionInfoLengthRejectsEvents(t *testing.T) {
 	buf := createEmptyBuffer()
 	require.NotNil(t, buf)
-	buf.lenSessionInfo = 1<<32 + 5
+	buf.lenSessionInfo = asInt(t, 1<<32+5)
 
 	assert.Equal(t, int32(math.MaxInt32), buf.BufferLengths())
 	status, err := buf.AddBundle(&add_events.EventBundle{Event: &add_events.Event{
