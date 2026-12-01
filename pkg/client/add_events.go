@@ -44,6 +44,7 @@ const (
 	errMsgUnableToReadResponse  = "unable to read response"
 	errMsgUnableToParseResponse = "unable to parse response"
 	errMsgAlreadyShutDown       = "client is already shut down"
+	errMsgNilConfig             = "config must not be nil"
 	oversizedBundleDroppedMsg   = "Bundle does not fit into an empty buffer, dropping it"
 )
 

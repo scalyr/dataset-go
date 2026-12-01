@@ -131,8 +131,10 @@ func (stats *Statistics) initMetrics() error {
 	stats.meter = stats.config.Meter()
 	meter := stats.meter
 
-	// if there is no meter, there is no need to initialise counters
-	if meter == nil {
+	// if there is no meter, there is no need to initialise counters. A
+	// pointer to a nil interface counts as no meter too.
+	if meter == nil || *meter == nil {
+		stats.meter = nil
 		stats.logger.Info("OTel metrics WILL NOT be collected (Meter is nil)")
 		return nil
 	}

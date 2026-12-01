@@ -17,6 +17,7 @@
 package client
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -116,6 +117,17 @@ func NewClient(
 	userAgentSuffix *string,
 	meterConfig *meter_config.MeterConfig,
 ) (*DataSetClient, error) {
+	if cfg == nil {
+		return nil, errors.New(errMsgNilConfig)
+	}
+	if client == nil {
+		// it was accepted before and only failed on the first send
+		client = &http.Client{}
+	}
+	if logger == nil {
+		logger = zap.NewNop()
+	}
+
 	logger.Info(
 		"Using config: ",
 		zap.String("config", cfg.String()),
