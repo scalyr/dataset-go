@@ -649,8 +649,8 @@ func (client *DataSetClient) setLastErrorTimestamp(timestamp time.Time) {
 }
 
 func (client *DataSetClient) lastErrorTimestamp() time.Time {
-	client.retryAfterMu.RLock()
-	defer client.retryAfterMu.RUnlock()
+	client.lastErrorMu.RLock()
+	defer client.lastErrorMu.RUnlock()
 	return client.lastErrorTs
 }
 
