@@ -86,6 +86,23 @@ func TestNewEventWithMetaIgnoresNonStringServerHostAttributes(t *testing.T) {
 	}
 }
 
+// An empty string is still a string: it is used as is, with no fallback.
+func TestNewEventWithMetaKeepsEmptyServerHostAttribute(t *testing.T) {
+	for name, attrs := range map[string]map[string]interface{}{
+		"serverHost":                    {add_events.AttrServerHost: ""},
+		"serverHost and origServerHost": {add_events.AttrServerHost: "", add_events.AttrOrigServerHost: "orig"},
+		"origServerHost":                {add_events.AttrOrigServerHost: ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			bundle := &add_events.EventBundle{Event: &add_events.Event{Attrs: attrs}}
+
+			eWM := NewEventWithMeta(bundle, []string{add_events.AttrServerHost}, "default", false)
+
+			assert.Equal(t, "", eWM.SessionInfo[add_events.AttrServerHost])
+		})
+	}
+}
+
 // Event.ServerHost still wins over any attribute, valid or not.
 func TestNewEventWithMetaPrefersEventServerHost(t *testing.T) {
 	bundle := &add_events.EventBundle{Event: &add_events.Event{
