@@ -17,6 +17,8 @@
 package session_manager
 
 import (
+	"sync"
+
 	"go.uber.org/zap"
 )
 
@@ -28,9 +30,10 @@ type (
 type Operation string
 
 const (
-	Sub   Operation = "sub"
-	Pub   Operation = "pub"
-	Unsub Operation = "unsub"
+	Sub     Operation = "sub"
+	Pub     Operation = "pub"
+	Unsub   Operation = "unsub"
+	closeOp Operation = "close"
 )
 
 // command represents command used to communicate within the session manager
@@ -49,6 +52,11 @@ type SessionManager struct {
 	operations    chan command
 	maxSessions   int
 	onRejected    func(key string, value interface{})
+	onClosed      func(key string, value interface{})
+	// closed when processCommands has returned
+	done      chan struct{}
+	closeOnce sync.Once
+	callbacks sync.WaitGroup
 }
 
 // Option configures a SessionManager.
@@ -68,6 +76,15 @@ func WithMaxSessions(maxSessions int, onRejected func(key string, value interfac
 	}
 }
 
+// WithOnClosed sets the function called with the key and value of a Pub that
+// arrives after Close. Such a value is not delivered. With no function set, it
+// is discarded silently.
+func WithOnClosed(onClosed func(key string, value interface{})) Option {
+	return func(manager *SessionManager) {
+		manager.onClosed = onClosed
+	}
+}
+
 // New creates a new SessionManager
 func New(
 	logger *zap.Logger,
@@ -79,6 +96,7 @@ func New(
 		channels:      make(map[string]chan interface{}),
 		logger:        logger,
 		operations:    make(chan command),
+		done:          make(chan struct{}),
 	}
 	for _, opt := range opts {
 		opt(manager)
@@ -93,20 +111,50 @@ func New(
 // It's fine to call this function multiple times with the same key - only one
 // channel will be created
 func (manager *SessionManager) Sub(key string) {
-	manager.operations <- command{op: Sub, key: key}
+	manager.send(command{op: Sub, key: key})
 }
 
 // Pub sends value to the session for key. If the session does not exist, for
 // example because it was unsubscribed after the caller's Sub, it is opened.
 func (manager *SessionManager) Pub(key string, value interface{}) {
-	manager.operations <- command{op: Pub, key: key, value: value}
+	if !manager.send(command{op: Pub, key: key, value: value}) && manager.onClosed != nil {
+		manager.onClosed(key, value)
+	}
 }
 
 // Unsub unsubscribes from a channel key
 // It's fine to call this function multiple times with the same key - only if the key
 // still exists, it will be closed.
 func (manager *SessionManager) Unsub(key string) {
-	manager.operations <- command{op: Unsub, key: key}
+	manager.send(command{op: Unsub, key: key})
+}
+
+// Close closes every session channel, so each callback can finish, and stops
+// the manager's goroutine. It returns once that goroutine has stopped. After
+// Close, Sub and Unsub do nothing, and Pub reports the value to the WithOnClosed
+// function. Calling Close more than once is fine.
+func (manager *SessionManager) Close() {
+	manager.closeOnce.Do(func() {
+		manager.send(command{op: closeOp})
+	})
+	<-manager.done
+}
+
+// Wait returns once every callback started by the manager has returned. Call
+// it only after Close, as no callback can start after that.
+func (manager *SessionManager) Wait() {
+	manager.callbacks.Wait()
+}
+
+// send reports whether the command reached the manager, which it does unless
+// the manager is closed.
+func (manager *SessionManager) send(cmd command) bool {
+	select {
+	case manager.operations <- cmd:
+		return true
+	case <-manager.done:
+		return false
+	}
 }
 
 func (manager *SessionManager) atLimit() bool {
@@ -123,7 +171,11 @@ func (manager *SessionManager) processSubCommand(key string) {
 		manager.logger.Debug("Subscribing to key", zap.String("key", key))
 		ch := make(chan interface{})
 		manager.channels[key] = ch
-		go manager.eventCallback(key, ch)
+		manager.callbacks.Add(1)
+		go func() {
+			defer manager.callbacks.Done()
+			manager.eventCallback(key, ch)
+		}()
 	}
 }
 
@@ -153,6 +205,14 @@ func (manager *SessionManager) processUnsubCommand(key string) {
 	}
 }
 
+func (manager *SessionManager) processClose() {
+	for key, ch := range manager.channels {
+		delete(manager.channels, key)
+		close(ch)
+	}
+	close(manager.done)
+}
+
 func (manager *SessionManager) processCommands() {
 	for {
 		cmd := <-manager.operations
@@ -164,6 +224,9 @@ func (manager *SessionManager) processCommands() {
 			manager.processUnsubCommand(cmd.key)
 		case Pub:
 			manager.processPubCommand(cmd.key, cmd.value)
+		case closeOp:
+			manager.processClose()
+			return
 		}
 		// manager.logger.Debug("SessionManager - processCommands - END", zap.String("cmd", cmd.op), zap.String("key", cmd.key))
 	}

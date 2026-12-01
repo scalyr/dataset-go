@@ -139,3 +139,67 @@ func TestMaxSessionsZeroMeansNoLimit(t *testing.T) {
 	}
 	assert.ElementsMatch(t, []string{"a-v", "b-v", "c-v"}, []string{<-seen, <-seen, <-seen})
 }
+
+// Close ends every session, so their callbacks return, and stops the manager.
+// Nothing called after Close may block.
+func TestCloseEndsSessionsAndRejectsLaterPubs(t *testing.T) {
+	var (
+		mu      sync.Mutex
+		ended   []string
+		dropped []string
+	)
+	callback := func(key string, ch <-chan interface{}) {
+		for range ch {
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		ended = append(ended, key)
+	}
+	manager := New(zap.NewNop(), callback, WithOnClosed(func(key string, value interface{}) {
+		mu.Lock()
+		defer mu.Unlock()
+		dropped = append(dropped, fmt.Sprintf("%s-%s", key, value))
+	}))
+	manager.Pub("aaa", "val-1")
+	manager.Pub("bbb", "val-1")
+
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		manager.Close()
+		manager.Wait()
+		// after Close, none of these may block
+		manager.Sub("ccc")
+		manager.Pub("ccc", "val-2")
+		manager.Unsub("aaa")
+		manager.Close()
+	}()
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the session manager blocked after Close")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.ElementsMatch(t, []string{"aaa", "bbb"}, ended)
+	assert.Equal(t, []string{"ccc-val-2"}, dropped)
+}
+
+// Without WithOnClosed, a Pub after Close is discarded without blocking.
+func TestPubAfterCloseWithoutCallback(t *testing.T) {
+	manager := New(zap.NewNop(), func(string, <-chan interface{}) {})
+	manager.Close()
+	manager.Wait()
+
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		manager.Pub("aaa", "val-1")
+	}()
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Pub blocked after Close")
+	}
+}

@@ -541,6 +541,16 @@ func (client *DataSetClient) Shutdown() error {
 		retryNum++
 	}
 
+	// End the sessions, so their goroutines return. Once none of them can
+	// publish another buffer, close bufferChannel, so mainLoop returns after
+	// sending what is left. Do not wait for that here: a retried request can
+	// take longer than the shutdown timeout allows.
+	client.sessionManager.Close()
+	go func() {
+		client.sessionManager.Wait()
+		close(client.bufferChannel)
+	}()
+
 	// construct error messages
 	if client.isProcessingEvents() {
 		lastError = fmt.Errorf(
