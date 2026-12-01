@@ -665,7 +665,7 @@ func (client *DataSetClient) ServerHost() string {
 // onSessionRejected runs on the session manager's goroutine for an event that
 // would open a session above MaxSessions. It drops the event and warns at most
 // once a minute, because the senders choose how many sessions there are.
-func (client *DataSetClient) onSessionRejected(key string, _ interface{}) {
+func (client *DataSetClient) onSessionRejected(_ string, _ interface{}) {
 	client.statistics.EventsDroppedAdd(1)
 	now := time.Now().UnixNano()
 	last := client.sessionRejectedWarnAt.Load()
@@ -674,7 +674,7 @@ func (client *DataSetClient) onSessionRejected(key string, _ interface{}) {
 	}
 	client.Logger.Warn(
 		"Too many sessions, dropping events for new sessions",
+		// the key is left out: it is built from sender-controlled values
 		zap.Int("maxSessions", client.Config.BufferSettings.EffectiveMaxSessions()),
-		zap.String("key", key),
 	)
 }
