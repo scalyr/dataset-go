@@ -370,6 +370,10 @@ seam_repo() {
   local dir="${work}/$1"
   mkdir -p "${dir}"
   cp -R "${real_root}/go.mod" "${real_root}/go.sum" "${real_root}/pkg" "${real_root}/internal" "${dir}/"
+  # Pin version.go to the fixture's base tag. The real one is bumped by every
+  # release, and a version above the base counts as a requested release.
+  sed -i.bak -E 's/^([[:space:]]*Version[[:space:]]*=[[:space:]]*)"[^"]*"/\1"0.21.0"/' \
+    "${dir}/pkg/version/version.go" && rm "${dir}/pkg/version/version.go.bak"
   git -C "${dir}" init -q -b main
   (cd "${dir}" && go mod edit -require="$2@v0.0.1")
   commit "${dir}" base
