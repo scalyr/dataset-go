@@ -100,6 +100,10 @@ type DataSetClient struct {
 	bufferSendingSema chan struct{}
 	bufferChannel     chan *buffer.Buffer
 
+	// sessionRejectedWarnAt is when the last "too many sessions" warning was
+	// logged, in Unix nanoseconds
+	sessionRejectedWarnAt atomic.Int64
+
 	// beforePurgeHook, when set by a test, runs on the session goroutine just
 	// before it unsubscribes an idle session.
 	beforePurgeHook func(key string)
@@ -196,6 +200,7 @@ func NewClient(
 	dataClient.sessionManager = session_manager.New(
 		logger,
 		dataClient.processEvents,
+		session_manager.WithMaxSessions(cfg.BufferSettings.EffectiveMaxSessions(), dataClient.onSessionRejected),
 	)
 
 	// run statistics sweeper
@@ -643,4 +648,21 @@ func (client *DataSetClient) isLastRetryableErrorTimedOut() bool {
 
 func (client *DataSetClient) ServerHost() string {
 	return client.serverHost
+}
+
+// onSessionRejected runs on the session manager's goroutine for an event that
+// would open a session above MaxSessions. It drops the event and warns at most
+// once a minute, because the senders choose how many sessions there are.
+func (client *DataSetClient) onSessionRejected(key string, _ interface{}) {
+	client.statistics.EventsDroppedAdd(1)
+	now := time.Now().UnixNano()
+	last := client.sessionRejectedWarnAt.Load()
+	if now-last < int64(time.Minute) || !client.sessionRejectedWarnAt.CompareAndSwap(last, now) {
+		return
+	}
+	client.Logger.Warn(
+		"Too many sessions, dropping events for new sessions",
+		zap.Int("maxSessions", client.Config.BufferSettings.EffectiveMaxSessions()),
+		zap.String("key", key),
+	)
 }

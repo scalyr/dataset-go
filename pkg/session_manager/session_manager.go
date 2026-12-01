@@ -47,18 +47,39 @@ type SessionManager struct {
 	channels      map[string]chan interface{}
 	logger        *zap.Logger
 	operations    chan command
+	maxSessions   int
+	onRejected    func(key string, value interface{})
+}
+
+// Option configures a SessionManager.
+type Option func(*SessionManager)
+
+// WithMaxSessions limits the number of sessions open at the same time. A Pub
+// that would open another session is not delivered: onRejected is called with
+// its key and value instead. onRejected runs on the manager's goroutine, so it
+// must not block or call back into the manager. maxSessions <= 0 means no
+// limit.
+func WithMaxSessions(maxSessions int, onRejected func(key string, value interface{})) Option {
+	return func(manager *SessionManager) {
+		manager.maxSessions = maxSessions
+		manager.onRejected = onRejected
+	}
 }
 
 // New creates a new SessionManager
 func New(
 	logger *zap.Logger,
 	eventsCallback EventCallback,
+	opts ...Option,
 ) *SessionManager {
 	manager := &SessionManager{
 		eventCallback: eventsCallback,
 		channels:      make(map[string]chan interface{}),
 		logger:        logger,
 		operations:    make(chan command),
+	}
+	for _, opt := range opts {
+		opt(manager)
 	}
 
 	go manager.processCommands()
@@ -86,9 +107,17 @@ func (manager *SessionManager) Unsub(key string) {
 	manager.operations <- command{op: Unsub, key: key}
 }
 
+func (manager *SessionManager) atLimit() bool {
+	return manager.maxSessions > 0 && len(manager.channels) >= manager.maxSessions
+}
+
 func (manager *SessionManager) processSubCommand(key string) {
 	_, found := manager.channels[key]
 	if !found {
+		if manager.atLimit() {
+			// the Pub that follows reports the rejection
+			return
+		}
 		manager.logger.Debug("Subscribing to key", zap.String("key", key))
 		ch := make(chan interface{})
 		manager.channels[key] = ch
@@ -99,6 +128,12 @@ func (manager *SessionManager) processSubCommand(key string) {
 func (manager *SessionManager) processPubCommand(key string, value interface{}) {
 	ch, found := manager.channels[key]
 	if !found {
+		if manager.atLimit() {
+			if manager.onRejected != nil {
+				manager.onRejected(key, value)
+			}
+			return
+		}
 		// The session was unsubscribed between the caller's Sub and Pub, for
 		// example by a purge. Open it again rather than lose the value.
 		manager.processSubCommand(key)

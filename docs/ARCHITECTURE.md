@@ -17,6 +17,7 @@ It has the following properties:
 * `D1` - DataSet does not support parallel requesting per session. Only one request for each session could be made at one time
 * `D2` - when a new DataSet version is deployed, there could be a short window of unavailability of a particular queue server when it's being restarted in a rolling manner. During the restart / unavailability, sessions which are mapped to a particular queue server may be temporary unavailable and those requests need to be retried. Per queue server unavailability should not last more than a couple of minutes (in real life it's < 120 seconds)
 * `D3` - maximum payload size for the API is 6MB before compression
+* `D4` - the API accepts at most 50K sessions per five minutes per account ([addEvents](https://app.scalyr.com/help/api#addEvents))
 
 ### Upstream
 
@@ -53,6 +54,7 @@ between brackets points to the previous points):
   * `I2.4` - subscriber 2 - each session sender reads individual Buffers (batched events) from the BufferPerSessionTopic and sends them into DataSet API server (`D1`)
 * `I3` - each session has its own go routine (`I2.1`)
 * `I4` - each session has with it associated several entries in support data structures, it's not associated with any network connection
+* `I5` - the number of open sessions is capped (`MaxSessions`, default 50K, `D4`). The senders choose the values of the grouping fields (`C2.1`), and each session costs a goroutine and a buffer (`I3`, `I4`). Events that would open a session above the cap are dropped and counted (`EventsDropped`), and existing sessions are not affected
 
 ```mermaid
 graph TB

@@ -82,3 +82,60 @@ func TestPubAfterUnsubReopensSession(t *testing.T) {
 	got := []string{<-seen, <-seen}
 	assert.ElementsMatch(t, []string{"aaa-val-1", "never-subscribed-val-2"}, got)
 }
+
+func TestMaxSessionsRejectsNewSessionsOnly(t *testing.T) {
+	seen := make(chan string, 10)
+	callback := func(key string, ch <-chan interface{}) {
+		for msg := range ch {
+			seen <- fmt.Sprintf("%s-%s", key, msg)
+		}
+	}
+	var (
+		mu       sync.Mutex
+		rejected []string
+	)
+	manager := New(zap.NewNop(), callback, WithMaxSessions(2, func(key string, value interface{}) {
+		mu.Lock()
+		defer mu.Unlock()
+		rejected = append(rejected, fmt.Sprintf("%s-%s", key, value))
+	}))
+
+	manager.Sub("aaa")
+	manager.Pub("aaa", "val-1")
+	manager.Sub("bbb")
+	manager.Pub("bbb", "val-1")
+	// a third session is over the limit
+	manager.Sub("ccc")
+	manager.Pub("ccc", "val-1")
+	manager.Pub("ddd", "val-1")
+	// existing sessions keep working at the limit
+	manager.Pub("aaa", "val-2")
+	// closing one frees a slot
+	manager.Unsub("bbb")
+	manager.Sub("ccc")
+	manager.Pub("ccc", "val-2")
+
+	got := []string{<-seen, <-seen, <-seen, <-seen}
+	assert.ElementsMatch(t, []string{"aaa-val-1", "bbb-val-1", "aaa-val-2", "ccc-val-2"}, got)
+	// Pub is synchronous with the manager goroutine, and the callback runs on
+	// it, so both rejections happened before the last Pub returned
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{"ccc-val-1", "ddd-val-1"}, rejected)
+}
+
+func TestMaxSessionsZeroMeansNoLimit(t *testing.T) {
+	seen := make(chan string, 10)
+	callback := func(key string, ch <-chan interface{}) {
+		for msg := range ch {
+			seen <- fmt.Sprintf("%s-%s", key, msg)
+		}
+	}
+	manager := New(zap.NewNop(), callback, WithMaxSessions(0, func(string, interface{}) {
+		t.Error("nothing may be rejected without a limit")
+	}))
+	for _, key := range []string{"a", "b", "c"} {
+		manager.Pub(key, "v")
+	}
+	assert.ElementsMatch(t, []string{"a-v", "b-v", "c-v"}, []string{<-seen, <-seen, <-seen})
+}

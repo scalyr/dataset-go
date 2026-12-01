@@ -119,7 +119,7 @@ func TestDataConfigUpdate(t *testing.T) {
 
 func TestDataConfigNewDefaultToString(t *testing.T) {
 	cfg := NewDefaultDataSetBufferSettings()
-	assert.Equal(t, "MaxLifetime: 5s, PurgeOlderThan: 30s, MaxSize: 6225920, GroupBy: [], RetryRandomizationFactor: 0.500000, RetryMultiplier: 1.500000, RetryInitialInterval: 5s, RetryMaxInterval: 30s, RetryMaxElapsedTime: 5m0s, RetryShutdownTimeout: 30s, MaxParallelOutgoing: 100", cfg.String())
+	assert.Equal(t, "MaxLifetime: 5s, PurgeOlderThan: 30s, MaxSize: 6225920, GroupBy: [], RetryRandomizationFactor: 0.500000, RetryMultiplier: 1.500000, RetryInitialInterval: 5s, RetryMaxInterval: 30s, RetryMaxElapsedTime: 5m0s, RetryShutdownTimeout: 30s, MaxParallelOutgoing: 100, MaxSessions: 50000", cfg.String())
 }
 
 func TestDataConfigNewDefaultIsValid(t *testing.T) {
@@ -138,6 +138,21 @@ func TestValidate(t *testing.T) {
 			name:     "default",
 			options:  []DataSetBufferSettingsOption{},
 			expError: nil,
+		},
+		{
+			name:     "max sessions zero means default",
+			options:  []DataSetBufferSettingsOption{WithMaxSessions(0)},
+			expError: nil,
+		},
+		{
+			name:     "max sessions one",
+			options:  []DataSetBufferSettingsOption{WithMaxSessions(1)},
+			expError: nil,
+		},
+		{
+			name:     "max sessions negative",
+			options:  []DataSetBufferSettingsOption{WithMaxSessions(-1)},
+			expError: fmt.Errorf("MaxSessions has value -1 which is negative"),
 		},
 		{
 			name: "shorter purge",
@@ -228,4 +243,15 @@ func TestValidate(t *testing.T) {
 			assert.Equal(t, tt.expError, err)
 		})
 	}
+}
+
+func TestEffectiveMaxSessions(t *testing.T) {
+	def := NewDefaultDataSetBufferSettings()
+	assert.Equal(t, DefaultMaxSessions, def.EffectiveMaxSessions())
+	// a struct literal that does not set MaxSessions gets the default
+	assert.Equal(t, DefaultMaxSessions, (&DataSetBufferSettings{}).EffectiveMaxSessions())
+	assert.Equal(t, 7, (&DataSetBufferSettings{MaxSessions: 7}).EffectiveMaxSessions())
+	cfg, err := New(WithMaxSessions(3))
+	assert.NoError(t, err)
+	assert.Equal(t, 3, cfg.EffectiveMaxSessions())
 }
