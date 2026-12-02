@@ -32,9 +32,9 @@ import (
 	"github.com/scalyr/dataset-go/pkg/buffer_config"
 )
 
-// waitFor polls cond until it holds or the deadline passes. It yields instead
+// pollUntil polls cond until it holds or the deadline passes. It yields instead
 // of sleeping.
-func waitFor(t *testing.T, deadline time.Duration, cond func() bool) bool {
+func pollUntil(t *testing.T, deadline time.Duration, cond func() bool) bool {
 	t.Helper()
 	end := time.Now().Add(deadline)
 	for !cond() {
@@ -71,7 +71,7 @@ func TestPurgeRacingPubDoesNotDeadlock(t *testing.T) {
 	)
 	client.beforePurgeHook = func(string) {
 		once.Do(func() {
-			if !waitFor(t, 10*time.Second, func() bool { return baseline.Load() > 0 }) {
+			if !pollUntil(t, 10*time.Second, func() bool { return baseline.Load() > 0 }) {
 				t.Error("the first AddEvents did not return")
 				return
 			}
@@ -82,7 +82,7 @@ func TestPurgeRacingPubDoesNotDeadlock(t *testing.T) {
 			// AddEvents counts the event only after the session manager has
 			// taken the Pub, so from here on the manager is waiting for this
 			// session to read its channel.
-			if !waitFor(t, 10*time.Second, func() bool {
+			if !pollUntil(t, 10*time.Second, func() bool {
 				return client.statistics.EventsEnqueued() > enqueued
 			}) {
 				t.Error("the racing AddEvents never reached the session manager")
