@@ -18,11 +18,14 @@ package session_manager
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
 
@@ -247,4 +250,50 @@ func TestCloseDoesNotWaitForBusySession(t *testing.T) {
 
 	close(release)
 	manager.Wait()
+}
+
+// Callers race with Close from every direction: none may block for good, and
+// every value must be delivered or reported as dropped, exactly once.
+func TestPubRacingCloseNeverBlocksAndCountsEveryValue(t *testing.T) {
+	for round := 0; round < 50; round++ {
+		var delivered, dropped atomic.Int64
+		callback := func(_ string, ch <-chan interface{}) {
+			for range ch {
+				delivered.Add(1)
+			}
+		}
+		manager := New(zap.NewNop(), callback, WithOnClosed(func(string, interface{}) { dropped.Add(1) }))
+
+		const callers, perCaller = 8, 200
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for c := 0; c < callers; c++ {
+			wg.Add(1)
+			go func(c int) {
+				defer wg.Done()
+				<-start
+				key := fmt.Sprintf("key-%d", c%3)
+				for i := 0; i < perCaller; i++ {
+					manager.Sub(key)
+					manager.Pub(key, i)
+				}
+			}(c)
+		}
+		close(start)
+		runtime.Gosched()
+		manager.Close()
+
+		finished := make(chan struct{})
+		go func() {
+			wg.Wait()
+			manager.Wait()
+			close(finished)
+		}()
+		select {
+		case <-finished:
+		case <-time.After(30 * time.Second):
+			t.Fatalf("round %d: a caller or a callback is blocked after Close", round)
+		}
+		require.Equal(t, int64(callers*perCaller), delivered.Load()+dropped.Load(), "round %d", round)
+	}
 }

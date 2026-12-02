@@ -17,7 +17,9 @@
 package session_manager
 
 import (
+	"runtime"
 	"sync"
+	"sync/atomic"
 
 	"go.uber.org/zap"
 )
@@ -33,6 +35,9 @@ const (
 	Sub   Operation = "sub"
 	Pub   Operation = "pub"
 	Unsub Operation = "unsub"
+
+	// closeOp is sent by Close only
+	closeOp Operation = "close"
 )
 
 // command represents command used to communicate within the session manager
@@ -52,13 +57,16 @@ type SessionManager struct {
 	maxSessions   int
 	onRejected    func(key string, value interface{})
 	onClosed      func(key string, value interface{})
-	// closed by Close, and seen by processCommands even while it is blocked
-	// handing a value to a session
+	// closing is closed first by Close. It tells callers to stop sending, and
+	// wakes the manager if it is blocked handing a value to a busy session.
 	closing chan struct{}
-	// closed when processCommands has returned
+	// done is closed when processCommands has returned
 	done      chan struct{}
 	closeOnce sync.Once
 	callbacks sync.WaitGroup
+	// inflight counts the callers inside send that may still be sending to the
+	// manager, see send
+	inflight atomic.Int64
 }
 
 // Option configures a SessionManager.
@@ -142,7 +150,10 @@ func (manager *SessionManager) Unsub(key string) {
 // Close more than once is fine.
 func (manager *SessionManager) Close() {
 	manager.closeOnce.Do(func() {
+		// Wake a manager that is stuck handing a value to a busy session, then
+		// ask it to stop. It always comes back to receive.
 		close(manager.closing)
+		manager.operations <- command{op: closeOp}
 	})
 	<-manager.done
 }
@@ -154,12 +165,31 @@ func (manager *SessionManager) Wait() {
 }
 
 // send reports whether the command reached the manager, which it does unless
-// the manager is closed.
+// Close has started.
+//
+// This runs for every event, so it is a plain channel send, not a select with
+// the closing channel: a select locks both channels, and the callers would all
+// contend on the second one. A caller that has passed the check is counted in
+// inflight, and the manager serves it before it stops (see processClose), so
+// the send cannot block for good. The counter goes up before the check: if the
+// check saw that Close had not started, the manager reads the counter only
+// after that, and sees the caller.
 func (manager *SessionManager) send(cmd command) bool {
+	manager.inflight.Add(1)
+	if manager.isClosing() {
+		manager.inflight.Add(-1)
+		return false
+	}
+	manager.operations <- cmd
+	manager.inflight.Add(-1)
+	return true
+}
+
+func (manager *SessionManager) isClosing() bool {
 	select {
-	case manager.operations <- cmd:
+	case <-manager.closing:
 		return true
-	case <-manager.done:
+	default:
 		return false
 	}
 }
@@ -200,6 +230,15 @@ func (manager *SessionManager) processPubCommand(key string, value interface{}) 
 		manager.processSubCommand(key)
 		ch = manager.channels[key]
 	}
+	// A session is usually waiting for its next value, so try without waiting
+	// first: a send that cannot block is much cheaper than a two-way select.
+	select {
+	case ch <- value:
+		return
+	default:
+	}
+	// The session is busy, for example sending a request. Close must not wait
+	// for it, so stop waiting then.
 	select {
 	case ch <- value:
 	case <-manager.closing:
@@ -223,18 +262,24 @@ func (manager *SessionManager) processClose() {
 		delete(manager.channels, key)
 		close(ch)
 	}
+	// A caller that passed the check in send is committed to sending. Serve it
+	// until none is left, so that none blocks for good.
+	for manager.inflight.Load() > 0 {
+		select {
+		case cmd := <-manager.operations:
+			if cmd.op == Pub && manager.onClosed != nil {
+				manager.onClosed(cmd.key, cmd.value)
+			}
+		default:
+			runtime.Gosched()
+		}
+	}
 	close(manager.done)
 }
 
 func (manager *SessionManager) processCommands() {
 	for {
-		var cmd command
-		select {
-		case cmd = <-manager.operations:
-		case <-manager.closing:
-			manager.processClose()
-			return
-		}
+		cmd := <-manager.operations
 		// manager.logger.Debug("SessionManager - processCommands - START", zap.String("cmd", cmd.op), zap.String("key", cmd.key))
 		switch cmd.op {
 		case Sub:
@@ -243,6 +288,9 @@ func (manager *SessionManager) processCommands() {
 			manager.processUnsubCommand(cmd.key)
 		case Pub:
 			manager.processPubCommand(cmd.key, cmd.value)
+		case closeOp:
+			manager.processClose()
+			return
 		}
 		// manager.logger.Debug("SessionManager - processCommands - END", zap.String("cmd", cmd.op), zap.String("key", cmd.key))
 	}
