@@ -197,6 +197,58 @@ func TestErrorResponseWithRetryAfter(t *testing.T) {
 	assert.Equal(t, uint64(1), s.Stats().Failures)
 }
 
+func TestRetryAfterIsRoundedUp(t *testing.T) {
+	_, ts := start(t, dummyserver.WithHTTPStatus(http.StatusServiceUnavailable), dummyserver.WithRetryAfter(500*time.Millisecond))
+	resp, _ := post(t, ts.URL+"/api/addEvents", addEventsBody(t, 1), true)
+	assert.Equal(t, "1", resp.Header.Get("Retry-After"), "a sub-second value must not become 0")
+}
+
+func TestStatusUpTo201AnswersSuccess(t *testing.T) {
+	for _, code := range []int{0, 200, 201} {
+		_, ts := start(t, dummyserver.WithHTTPStatus(code))
+		resp, parsed := post(t, ts.URL+"/api/addEvents", addEventsBody(t, 1), true)
+		assert.Equal(t, http.StatusOK, resp.StatusCode, "code %d", code)
+		assert.Equal(t, "success", parsed.Status, "code %d", code)
+	}
+}
+
+// A gzip bomb must not be decoded without a limit.
+func TestOversizedDecodedBodyIsRejected(t *testing.T) {
+	const limit = 1 << 20
+	for name, size := range map[string]int{"at the limit": limit, "one byte over": limit + 1} {
+		t.Run(name, func(t *testing.T) {
+			s, ts := start(t, dummyserver.WithDecode(true), dummyserver.WithMaxDecodedBytes(limit))
+			// Valid JSON of exactly size bytes: {"session":"xxx..."}.
+			pad := strings.Repeat("x", size-len(`{"session":""}`))
+			body := gzipped(t, []byte(`{"session":"`+pad+`"}`))
+			req, err := http.NewRequest(http.MethodPost, ts.URL+"/api/addEvents", bytes.NewReader(body))
+			require.NoError(t, err)
+			req.Header.Set("Content-Encoding", "gzip")
+			resp, err := http.DefaultClient.Do(req)
+			require.NoError(t, err)
+			_ = resp.Body.Close()
+			if size <= limit {
+				assert.Equal(t, http.StatusOK, resp.StatusCode)
+				assert.Equal(t, uint64(size), s.Stats().BytesRaw)
+				return
+			}
+			assert.Equal(t, http.StatusRequestEntityTooLarge, resp.StatusCode)
+			assert.Equal(t, uint64(1), s.Stats().Failures)
+			assert.Zero(t, s.Stats().BytesRaw)
+		})
+	}
+}
+
+func TestDefaultDecodedLimitIsAboveTheClientsLimit(t *testing.T) {
+	assert.Greater(t, int64(dummyserver.MaxDecodedBytes), int64(buffer_config.LimitBufferSize))
+}
+
+func TestValidHTTPStatus(t *testing.T) {
+	for code, want := range map[int]bool{0: true, 100: true, 200: true, 999: true, -1: false, 1: false, 99: false, 1000: false} {
+		assert.Equal(t, want, dummyserver.ValidHTTPStatus(code), "code %d", code)
+	}
+}
+
 func TestAPIStatusOverride(t *testing.T) {
 	_, ts := start(t, dummyserver.WithAPIStatus("error/server/backoff", "slow down"))
 	resp, parsed := post(t, ts.URL+"/api/addEvents", addEventsBody(t, 1), true)
@@ -242,7 +294,11 @@ func TestParamsChangeSettingsAtRuntime(t *testing.T) {
 }
 
 func TestParamsRejectsInvalidValues(t *testing.T) {
-	for _, q := range []string{"http_code=abc", "delay_ms=-1", "retry_after_s=1.5", "decode=maybe"} {
+	for _, q := range []string{
+		"http_code=abc", "http_code=50", "http_code=1000", "http_code=-1",
+		"delay_ms=-1", "delay_ms=3600001", "delay_ms=99999999999999999999",
+		"retry_after_s=1.5", "retry_after_s=86401", "decode=maybe",
+	} {
 		t.Run(q, func(t *testing.T) {
 			s, ts := start(t)
 			var body map[string]string

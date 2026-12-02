@@ -21,6 +21,7 @@ import (
 	"compress/gzip"
 	"context"
 	"encoding/json"
+	"net"
 	"net/http"
 	"testing"
 	"time"
@@ -100,10 +101,19 @@ func TestFlagsSetTheResponse(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// The fake has an unauthenticated /params; it must not listen on every
+// interface unless asked to.
+func TestDefaultAddressIsLoopback(t *testing.T) {
+	host, _, err := net.SplitHostPort(defaultAddr)
+	require.NoError(t, err)
+	assert.True(t, net.ParseIP(host).IsLoopback(), "default -addr %q", defaultAddr)
+}
+
 func TestInvalidFlags(t *testing.T) {
 	for name, args := range map[string][]string{
 		"negative delay": {"-delay", "-1s"},
 		"bad status":     {"-status", "1000"},
+		"tiny status":    {"-status", "50"},
 		"unknown flag":   {"-nope"},
 		"positional":     {"extra"},
 		"bad address":    {"-addr", "not-an-address"},

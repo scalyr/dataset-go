@@ -36,6 +36,10 @@ import (
 	"github.com/scalyr/dataset-go/internal/dummyserver"
 )
 
+// defaultAddr is loopback: /params changes the answers without any
+// authentication.
+const defaultAddr = "127.0.0.1:8000"
+
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -52,10 +56,10 @@ func main() {
 func run(ctx context.Context, args []string, stderr io.Writer, ready chan<- string) error {
 	fs := flag.NewFlagSet("dummy-server", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	addr := fs.String("addr", ":8000", "address to listen on")
-	status := fs.Int("status", 0, "HTTP status for addEvents (0: 200; above 201: an error response)")
+	addr := fs.String("addr", defaultAddr, "address to listen on (use :8000 for all interfaces)")
+	status := fs.Int("status", 0, "HTTP status for addEvents (0..201: 200 with success; above 201: an error response with that code)")
 	delay := fs.Duration("delay", 0, "delay before every addEvents response")
-	retryAfter := fs.Duration("retry-after", 0, "Retry-After header to send (whole seconds)")
+	retryAfter := fs.Duration("retry-after", 0, "Retry-After header to send (rounded up to whole seconds)")
 	decode := fs.Bool("decode", true, "gunzip and parse requests to count events (false: only drain the body)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -63,8 +67,8 @@ func run(ctx context.Context, args []string, stderr io.Writer, ready chan<- stri
 	if fs.NArg() > 0 {
 		return fmt.Errorf("unexpected arguments: %v", fs.Args())
 	}
-	if *status < 0 || *status > 999 || *delay < 0 || *retryAfter < 0 {
-		return errors.New("-status must be 0..999, -delay and -retry-after must not be negative")
+	if !dummyserver.ValidHTTPStatus(*status) || *delay < 0 || *retryAfter < 0 {
+		return errors.New("-status must be 0 or 100..999, -delay and -retry-after must not be negative")
 	}
 
 	server := dummyserver.New(
