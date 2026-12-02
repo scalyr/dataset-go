@@ -80,6 +80,7 @@ test-scripts: ## Test the shell scripts in scripts/
 	./scripts/install-dev-tools_test.sh
 	./scripts/go-tool_test.sh
 	./scripts/check-merge-group_test.sh
+	./scripts/bench-compare_test.sh
 
 .PHONY: build
 build:
@@ -140,6 +141,21 @@ STRESS_EVENTS ?= 10000
 stress-test: ## Stress test: every bucket used once, then max congestion
 	./scripts/run-stress-test.sh $(STRESS_EVENTS) $(STRESS_EVENTS)
 	./scripts/run-stress-test.sh $(STRESS_EVENTS) -1
+
+# BENCH is the -bench regexp. BENCH_COUNT is -count: 1 here for a quick look;
+# bench-compare defaults to 6, the fewest runs benchstat gives a p-value for.
+BENCH ?= .
+BENCH_COUNT ?= 1
+.PHONY: bench
+bench: ## Run the Go benchmarks (BENCH=regexp, BENCH_COUNT=n)
+	go test -run '^$$' -bench '$(BENCH)' -benchmem -count=$(BENCH_COUNT) ./...
+
+# BENCH_COUNT reaches the script only when given on the command line or in the
+# environment; otherwise the script's default of 6 applies, not the 1 above.
+BASE ?= main
+.PHONY: bench-compare
+bench-compare: ## Compare the benchmarks of BASE (default main) with the working tree
+	BENCH='$(BENCH)' ./scripts/bench-compare.sh '$(BASE)'
 
 # Clones opentelemetry-collector-contrib once (CONTRIB_DIR) and resets it to the
 # latest main on every run, see the script's header.
