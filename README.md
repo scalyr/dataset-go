@@ -125,12 +125,19 @@ two packages are the Go versions of the
 load-test tools.
 
 CI: the `Benchmarks` workflow runs `bench-compare` against the base branch on every PR and writes
-the table to the job summary. It also benchmarks `main` nightly and on demand. **It is
+the table to the job summary. It does the same for every push to `main`, against the previous tip,
+so each merge has its own comparison. It also benchmarks `main` nightly and on demand. **It is
 informational only.** Shared GitHub runners vary by more than the changes it should detect, so the
 job never fails because something got slower, and it is not a required check. It fails only when
 a benchmark itself fails, for example when `AddEvents` loses events. Threshold: treat a difference
 as real only when benchstat reports `p < 0.05` **and** the change is at least 10%. Confirm anything
 that matters locally with `make bench-compare BENCH_COUNT=10`.
+
+History: every run uploads its raw results as the artifact `bench-results-<commit sha>`, kept for a
+year for runs on `main` and 30 days for PRs. To compare any two commits, download their artifacts
+and run `scripts/go-tool.sh benchstat old/head.txt new/head.txt`. Merges that land within minutes
+of each other each get a run, but a laptop-sized delta between neighbouring commits is noise;
+look at a trend over several of them.
 
 ### Testing against the OpenTelemetry exporter
 
