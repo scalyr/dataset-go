@@ -106,6 +106,26 @@ make sure that happens within a day. A new Go release can therefore turn a
 nightly run red without any code change. `make go-versions` prints the current
 values, and `make test-scripts` runs the script's tests.
 
+### Benchmarks
+
+`make bench` runs the Go benchmarks for the hot path (`ns/op`, `B/op`, `allocs/op`) in under a
+minute. `make bench-compare BASE=main` runs them six times on `BASE`, in a temporary worktree, and
+six times on the working tree, then prints a
+[`benchstat`](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat) comparison. `BENCH=regexp`
+picks benchmarks and `BENCH_COUNT=n` changes the number of runs. benchstat is pinned in
+`tools/go.mod`. The inputs come from `internal/eventgen`, and `AddEvents` is measured against
+`internal/dummyserver`, the Go versions of the
+[logs-generator](examples/logs-generator/README.md) and [dummy-server](examples/dummy-server/README.md)
+load-test tools.
+
+CI: the `Benchmarks` workflow runs `bench-compare` against the base branch on every PR and writes
+the table to the job summary. It also benchmarks `main` nightly and on demand. **It is
+informational only.** Shared GitHub runners vary by more than the changes it should detect, so the
+job never fails because something got slower, and it is not a required check. It fails only when
+a benchmark itself fails, for example when `AddEvents` loses events. Threshold: treat a difference
+as real only when benchstat reports `p < 0.05` **and** the change is at least 10%. Confirm anything
+that matters locally with `make bench-compare BENCH_COUNT=10`.
+
 ### Testing against the OpenTelemetry exporter
 
 `make test-otel-contrib` ([`test-otel-contrib.sh`](scripts/test-otel-contrib.sh))

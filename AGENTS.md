@@ -55,7 +55,22 @@ allocations per event matter more than brevity or elegance. The hot path has two
   design gives each session one goroutine (`I3`).
 - Log levels: no `Info` or `Debug` logs for each event. If an expensive `zap` field is unavoidable,
   build it only when the level is enabled (`Logger.Core().Enabled(...)`).
-- If a PR claims a speed-up, include a `testing.B` benchmark run with `-benchmem` (see "Known gaps").
+- A PR that touches the hot path includes `make bench-compare BASE=main` output (below) and the
+  `make stress-test` numbers. A PR that claims a speed-up must show it in `bench-compare`.
+
+### Benchmarking a hot-path change
+
+`make bench-compare BASE=main` runs the `testing.B` benchmarks on `main` (in a temporary worktree)
+and on your working tree, and prints a `benchstat` table. It takes about five minutes. Paste the
+table into the PR. Treat a delta as real only when benchstat gives `p < 0.05` and it is at least
+10%; anything smaller is noise on a laptop too, so rerun with `BENCH_COUNT=10` before claiming it.
+`make bench BENCH=AddBundle` runs a subset once for a quick look.
+
+The benchmarks cover `Buffer.AddBundle`, `Buffer.Payload`, `ApiRequest.HttpRequest`, the session
+key, and `AddEvents` end to end against `internal/dummyserver`. Their inputs come from
+`internal/eventgen` (`eventgen.Small`, `eventgen.Typical`), so every package measures the same
+events. Keep benchmark names stable: `bench-compare` matches them across commits. A new hot-path
+function gets a benchmark in the same PR.
 
 ### Stress testing a hot-path change
 
@@ -95,7 +110,9 @@ Run `make help` for the full list. These are the targets that matter:
 | `make lint`                   | Run the pre-commit hooks: Go linters and formatters, shellcheck, actionlint, zizmor, schema checks |
 | `make test-scripts`           | Run the tests for the shell scripts in `scripts/`                           |
 | `make stress-test`            | Stress test the library through `examples/stress` (takes a few minutes)     |
-| `make build-examples`         | Check that every module in `examples/` still builds against the library     |
+| `make bench`                  | Run the Go benchmarks once (`BENCH=regexp`, `BENCH_COUNT=n`), under a minute |
+| `make bench-compare BASE=main`| Compare the benchmarks of `BASE` with the working tree using `benchstat`    |
+| `make build-examples`         | Check that every module in `examples/` still builds and passes its tests    |
 | `make test-otel-contrib`      | Run contrib's `datasetexporter` lint and tests against this checkout (needs network) |
 | `scripts/run-example-client.sh` | Send events through `examples/client` to a real DataSet and query them back (needs `SCALYR_SERVER`, `SCALYR_WRITELOG_TOKEN`, `SCALYR_READLOG_TOKEN`) |
 | `make test-many-times COUNT=5`| Find flaky tests (the default `COUNT` is 50)                                |
@@ -146,6 +163,5 @@ GitHub Actions are pinned to commit SHAs with a `# vX.Y.Z` comment, and `zizmor`
 
 Delete an entry when its ticket is done.
 
-- DPDV-20230: there are no Go benchmarks and no `bench-compare` target yet.
 - DPDV-20231: on `windows-latest` the stress steps run under `pwsh`, which does not execute the `.sh`
   script. The step passes with no output, so a green Windows stress job proves nothing.
