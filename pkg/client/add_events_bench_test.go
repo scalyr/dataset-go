@@ -20,11 +20,14 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.uber.org/zap"
 
 	"github.com/scalyr/dataset-go/internal/dummyserver"
@@ -33,6 +36,7 @@ import (
 	"github.com/scalyr/dataset-go/pkg/buffer"
 	"github.com/scalyr/dataset-go/pkg/buffer_config"
 	"github.com/scalyr/dataset-go/pkg/config"
+	"github.com/scalyr/dataset-go/pkg/meter_config"
 	"github.com/scalyr/dataset-go/pkg/server_host_config"
 )
 
@@ -131,11 +135,26 @@ type addEventsCase struct {
 	flush   flushMode
 	// perSession is the number of events per session for byLifetime.
 	perSession int
+	// batch is the number of events per AddEvents call; 0 means 1000.
+	batch int
+	// meter records the client's metrics with the OpenTelemetry SDK, as the
+	// collector does, instead of not recording them.
+	meter bool
+	// failFirst makes the server answer the first attempt of every buffer
+	// with 503, so every buffer is sent twice. Use it with one session only:
+	// the server tells attempts apart by alternating.
+	failFirst bool
+	// delay is how long the server takes to answer each request.
+	delay time.Duration
 }
 
 // benchLifetime is MaxLifetime for byLifetime. It is part of every op's wall
 // time, so read cpu-ns/op for that case.
 const benchLifetime = 20 * time.Millisecond
+
+// benchServerDelay is the server's answer time for delay/.... The client sends
+// one buffer at a time, so an op takes at least sessions times this.
+const benchServerDelay = 5 * time.Millisecond
 
 // BenchmarkAddEvents measures the whole client: AddEvents, the session
 // goroutines building buffers, and sending them (Payload, gzip, HTTP) to an
@@ -153,6 +172,16 @@ const benchLifetime = 20 * time.Millisecond
 //     when MaxLifetime passes. ns/op includes that wait; cpu-ns/op does not.
 //   - trimmed/...: every session gets one event above LimitBufferSize with
 //     many attributes, which the client trims and sends alone.
+//   - batch/size=N: as size/sessions=1/groupBy=3, which uses 1000, with N
+//     events per AddEvents call; each call has a fixed cost.
+//   - meter/...: as size/sessions=1/groupBy=3, with the client's metrics
+//     recorded by the OpenTelemetry SDK, as in the collector.
+//   - retry/...: as size/sessions=1/groupBy=3, but the server answers the
+//     first attempt of every buffer with 503, so the client builds and
+//     sends the payload twice. The client waits before retrying, so read
+//     cpu-ns/op.
+//   - delay/...: as lifetime/..., with a server that takes benchServerDelay
+//     per request. Sends are serialised, so ns/op grows with the session count.
 //
 // cpu-ns/op is the process CPU time (user + system, all goroutines including
 // the server's) per op, on Unix only. Each op also copies its events, because
@@ -165,6 +194,15 @@ func BenchmarkAddEvents(b *testing.B) {
 		{name: "size/sessions=16/callers=8", sessions: 16, callers: 8, groupBy: 3, flush: bySize},
 		{name: "lifetime/sessions=100/callers=8", sessions: 100, callers: 8, groupBy: 3, flush: byLifetime, perSession: 50},
 		{name: "trimmed/sessions=4/callers=4", sessions: 4, callers: 4, groupBy: 3, flush: trimmed},
+		{name: "batch/size=1", sessions: 1, callers: 1, groupBy: 3, flush: bySize, batch: 1},
+		{name: "batch/size=100", sessions: 1, callers: 1, groupBy: 3, flush: bySize, batch: 100},
+		{name: "batch/size=10000", sessions: 1, callers: 1, groupBy: 3, flush: bySize, batch: 10000},
+		{name: "meter/sessions=1/groupBy=3", sessions: 1, callers: 1, groupBy: 3, flush: bySize, meter: true},
+		{name: "retry/sessions=1/failures=1", sessions: 1, callers: 1, groupBy: 3, flush: bySize, failFirst: true},
+		{
+			name: "delay/sessions=100/callers=8", sessions: 100, callers: 8, groupBy: 3,
+			flush: byLifetime, perSession: 50, delay: benchServerDelay,
+		},
 	} {
 		b.Run(tc.name, func(b *testing.B) { benchmarkAddEvents(b, tc) })
 	}
@@ -183,10 +221,16 @@ func benchmarkAddEvents(b *testing.B, tc addEventsCase) {
 		events, keys = benchEvents(b, eventgen.Typical, 2*int(buffer.LimitBufferSize)/1000, tc.groupBy)
 	}
 
-	server := dummyserver.New()
+	server := dummyserver.New(dummyserver.WithDelay(tc.delay))
+	failing := dummyserver.New(dummyserver.WithHTTPStatus(http.StatusServiceUnavailable))
 	received := make(chan struct{}, 2*tc.sessions)
-	handler := server.Handler()
+	handler, failingHandler := server.Handler(), failing.Handler()
+	var attempt atomic.Uint64
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if tc.failFirst && attempt.Add(1)%2 == 1 {
+			failingHandler.ServeHTTP(w, r)
+			return
+		}
 		handler.ServeHTTP(w, r)
 		received <- struct{}{}
 	}))
@@ -215,7 +259,15 @@ func benchmarkAddEvents(b *testing.B, tc addEventsCase) {
 		BufferSettings:     *bufferSettings,
 		ServerHostSettings: server_host_config.DataSetServerHostSettings{ServerHost: "bench"},
 	}
-	client, err := NewClient(cfg, &http.Client{}, zap.NewNop(), nil, nil)
+	var meterConfig *meter_config.MeterConfig
+	if tc.meter {
+		// A manual reader is never collected, so this measures recording only.
+		provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(sdkmetric.NewManualReader()))
+		b.Cleanup(func() { _ = provider.Shutdown(b.Context()) })
+		meter := provider.Meter("bench")
+		meterConfig = meter_config.NewMeterConfig(&meter, "bench", "bench")
+	}
+	client, err := NewClient(cfg, &http.Client{}, zap.NewNop(), nil, meterConfig)
 	if err != nil {
 		b.Fatal(err)
 	}
@@ -250,8 +302,12 @@ func benchmarkAddEvents(b *testing.B, tc addEventsCase) {
 				break
 			}
 		}
+		batch := tc.batch
+		if batch == 0 {
+			batch = 1000
+		}
 		for len(all) > 0 {
-			n := min(1000, len(all))
+			n := min(batch, len(all))
 			if err := client.AddEvents(all[:n]); err != nil {
 				return err
 			}
@@ -259,6 +315,7 @@ func benchmarkAddEvents(b *testing.B, tc addEventsCase) {
 		}
 		return nil
 	}
+	buffersSent := uint64(0)
 	op := func() {
 		var wg sync.WaitGroup
 		errs := make(chan error, tc.callers)
@@ -279,6 +336,18 @@ func benchmarkAddEvents(b *testing.B, tc addEventsCase) {
 			case <-received:
 			case <-timeout.C:
 				b.Fatalf("only %d of %d buffers sent; the op does not fill its buffers exactly", i, tc.sessions)
+			}
+		}
+		// The server answers before the client records the result. Until it
+		// does, a failed attempt keeps the client in its error state, and the
+		// next op's AddEvents would be rejected.
+		buffersSent += uint64(tc.sessions)
+		for client.statistics.BuffersProcessed() < buffersSent {
+			select {
+			case <-timeout.C:
+				b.Fatalf("server received %d buffers, client processed %d", buffersSent, client.statistics.BuffersProcessed())
+			default:
+				runtime.Gosched()
 			}
 		}
 	}
@@ -309,5 +378,12 @@ func benchmarkAddEvents(b *testing.B, tc addEventsCase) {
 	wantRequests := uint64((ops + 1) * tc.sessions)
 	if st := server.Stats(); st.Failures != 0 || st.Requests != wantRequests {
 		b.Fatalf("server saw %d requests (%d failed), want %d", st.Requests, st.Failures, wantRequests)
+	}
+	wantRetries := uint64(0)
+	if tc.failFirst {
+		wantRetries = wantRequests
+	}
+	if got := failing.Stats().Requests; got != wantRetries {
+		b.Fatalf("server answered %d requests with 503, want %d", got, wantRetries)
 	}
 }

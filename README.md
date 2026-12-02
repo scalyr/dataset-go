@@ -117,8 +117,9 @@ six times on the working tree, then prints a
 picks benchmarks, `BENCH_COUNT=n` changes the number of runs and `BENCH_TIME` sets `-benchtime`.
 benchstat is pinned in `tools/go.mod`. Most inputs come from `internal/eventgen`. `AddEvents` runs
 end to end against `internal/dummyserver`, with one or many sessions and concurrent callers. It
-covers buffers sent because they are full, buffers sent when `MaxLifetime` passes, and events
-trimmed for being larger than a buffer (see AGENTS.md → "Benchmarking a hot-path change"). These
+covers buffers sent because they are full, buffers sent when `MaxLifetime` passes, events trimmed
+for being larger than a buffer, the number of events per call, metrics recorded with the
+OpenTelemetry SDK, retries, and a slow server (see AGENTS.md → "Benchmarking a hot-path change"). These
 two packages are the Go versions of the
 [logs-generator](examples/logs-generator/README.md) and [dummy-server](examples/dummy-server/README.md)
 load-test tools.

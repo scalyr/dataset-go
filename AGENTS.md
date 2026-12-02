@@ -61,7 +61,7 @@ allocations per event matter more than brevity or elegance. The hot path has two
 ### Benchmarking a hot-path change
 
 `make bench-compare BASE=main` runs the `testing.B` benchmarks on `main` (in a temporary worktree)
-and on your working tree, and prints a `benchstat` table. It takes about seven minutes. Paste the
+and on your working tree, and prints a `benchstat` table. It takes about nine minutes. Paste the
 table into the PR. Treat a delta as real only when benchstat gives `p < 0.05` and it is at least
 10%; anything smaller is noise on a laptop too, so rerun with `BENCH_COUNT=10` before claiming it.
 `make bench BENCH=AddBundle` runs a subset once for a quick look.
@@ -76,12 +76,21 @@ huge attribute and trimming an event with 1500 attributes. The `AddEvents` cases
 - `lifetime/...`: 100 sessions get a few events each, and the buffers are sent when `MaxLifetime`
   (20 ms) passes. `ns/op` includes that wait; compare `cpu-ns/op` instead.
 - `trimmed/...`: every session gets one event larger than `LimitBufferSize`, which the client trims.
+- `batch/size=N`: as `size/sessions=1/groupBy=3` (1000 events per call), with `N` events per
+  `AddEvents` call.
+- `meter/...`: as `size/sessions=1/groupBy=3`, with the metrics recorded by the OpenTelemetry SDK,
+  as in the collector. The other cases record no metrics.
+- `retry/...`: as `size/sessions=1/groupBy=3`, but the server answers the first attempt of every
+  buffer with 503, so the payload is built, compressed and sent twice. The client waits up to a
+  second before the retry, so compare `cpu-ns/op`.
+- `delay/...`: as `lifetime/...`, with a server that takes 5 ms per request. The client sends one
+  buffer at a time, so `ns/op` is at least sessions × 5 ms.
 
 An op ends when the server has received every buffer the op filled, and leaves no partial buffer
 behind, so the numbers do not depend on `b.N`. After the loop the benchmark fails if any event was
 lost, dropped or broken, or the server did not get one request per session per op. `cpu-ns/op`
 is the process CPU time (user plus system) per op, and is not reported on Windows. The
-16-session cases run only once or twice per `-count`, so they are the noisiest. Most inputs come
+16-session, `retry` and `delay` cases run only once or twice per `-count`, so they are the noisiest. Most inputs come
 from `internal/eventgen` (`eventgen.Small`, `eventgen.Typical`), so the packages measure the same
 events. The large-event and session-key benchmarks build their own. Keep
 benchmark names stable: `bench-compare` matches them across commits. A new hot-path function gets
