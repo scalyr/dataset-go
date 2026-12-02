@@ -46,6 +46,24 @@ updates:
     groups:
       all:
         patterns: ["*"]
+  - package-ecosystem: "gomod"
+    directory: "/examples/logs-generator/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      all:
+        patterns: ["*"]
+  - package-ecosystem: "gomod"
+    directory: "/examples/dummy-server/"
+    schedule:
+      interval: "weekly"
+    cooldown:
+      default-days: 7
+    groups:
+      all:
+        patterns: ["*"]
 
   - package-ecosystem: "github-actions"
     directory: "/"
