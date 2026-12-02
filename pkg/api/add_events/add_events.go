@@ -18,6 +18,7 @@ package add_events
 
 import (
 	"encoding/json"
+	"math"
 	"net/http"
 	"sort"
 	"unicode/utf8"
@@ -100,7 +101,7 @@ func (response *AddEventsResponse) SetResponseObj(resp *http.Response) {
 // TODO document what this function does
 func TrimAttrs(attrs map[string]interface{}, remaining int) map[string]interface{} {
 	keys := make([]string, 0, len(attrs))
-	lengths := make(map[string]int)
+	lengths := make(map[string]int, len(attrs))
 	// keyLens holds the escaped length of each key, without the quotes. JSON
 	// escaping can make a key up to 6 times longer than its raw bytes, and a
 	// budget based on len(key) lets the trimmed event overflow the buffer.
@@ -110,8 +111,7 @@ func TrimAttrs(attrs map[string]interface{}, remaining int) map[string]interface
 		keys = append(keys, key)
 		ser, _ := json.Marshal(value)
 		lengths[key] = len(ser)
-		keySer, _ := json.Marshal(key)
-		keyLens[key] = len(keySer) - 2
+		keyLens[key] = escapedLen(key)
 	}
 
 	sort.SliceStable(keys, func(i, j int) bool {
@@ -190,39 +190,88 @@ func jsonEscapedLen(s string) int {
 // encoding/json writes it. It is a single pass, so trimming a large value does
 // not marshal it again and again.
 func escapedPrefixLen(s string, budget int) int {
-	used := 0
-	for i := 0; i < len(s); {
-		cost, size := 0, 1
-		if b := s[i]; b < utf8.RuneSelf {
-			switch {
-			case b == '\b':
-				cost = jsonCostBackspace
-			case b == '\f':
-				cost = jsonCostFormFeed
-			case b == '"' || b == '\\' || b == '\n' || b == '\r' || b == '\t':
-				cost = 2
-			case b < 0x20 || b == '<' || b == '>' || b == '&':
-				cost = 6
-			default:
-				cost = 1
-			}
-		} else {
-			var r rune
-			r, size = utf8.DecodeRuneInString(s[i:])
-			switch {
-			case r == utf8.RuneError && size == 1:
-				cost = jsonCostInvalidByte
-			case r == '\u2028' || r == '\u2029':
-				cost = jsonCostLineSep
-			default:
-				cost = size
-			}
+	n, _ := escapedScan(s, budget)
+	return n
+}
+
+// escapedLen returns the length of s inside a JSON string, as encoding/json
+// writes it, without allocating.
+func escapedLen(s string) int {
+	_, cost := escapedScan(s, math.MaxInt)
+	return cost
+}
+
+// escapedScan returns how many bytes of s fit into budget bytes of a JSON
+// string, cutting on a rune boundary, and how many bytes those take once
+// escaped.
+//
+// Almost every byte of a real value is plain ASCII and takes one byte, so it
+// skips such bytes eight at a time. A chunk with anything else is handled byte
+// by byte, which keeps escape-heavy input close to the cost of the plain loop.
+func escapedScan(s string, budget int) (n, used int) {
+	i := 0
+	for i < len(s) {
+		if i+8 <= len(s) && used+8 <= budget && isPlainChunk(s[i:i+8]) {
+			i += 8
+			used += 8
+			continue
 		}
-		if used+cost > budget {
-			return i
+		stop := i + 8
+		for i < len(s) && i < stop {
+			cost, size := 0, 1
+			if b := s[i]; b < utf8.RuneSelf {
+				switch {
+				case b == '\b':
+					cost = jsonCostBackspace
+				case b == '\f':
+					cost = jsonCostFormFeed
+				case b == '"' || b == '\\' || b == '\n' || b == '\r' || b == '\t':
+					cost = 2
+				case b < 0x20 || b == '<' || b == '>' || b == '&':
+					cost = 6
+				default:
+					cost = 1
+				}
+			} else {
+				var r rune
+				r, size = utf8.DecodeRuneInString(s[i:])
+				switch {
+				case r == utf8.RuneError && size == 1:
+					cost = jsonCostInvalidByte
+				case r == '\u2028' || r == '\u2029':
+					cost = jsonCostLineSep
+				default:
+					cost = size
+				}
+			}
+			if used+cost > budget {
+				return i, used
+			}
+			used += cost
+			i += size
 		}
-		used += cost
-		i += size
 	}
-	return len(s)
+	return len(s), used
+}
+
+const (
+	lowBits  = 0x0101010101010101
+	highBits = 0x8080808080808080
+)
+
+// isPlainChunk reports whether all 8 bytes of c are ASCII that encoding/json
+// writes as is: at least 0x20, below 0x80, and none of " \ < > &. It tests all
+// 8 bytes at once: a byte of x is zero exactly when (x-0x01)&^x has its top bit
+// set, and the same trick finds the bytes below 0x20.
+func isPlainChunk(c string) bool {
+	_ = c[7]
+	x := uint64(c[0]) | uint64(c[1])<<8 | uint64(c[2])<<16 | uint64(c[3])<<24 |
+		uint64(c[4])<<32 | uint64(c[5])<<40 | uint64(c[6])<<48 | uint64(c[7])<<56
+	if x&highBits != 0 {
+		return false
+	}
+	q, b, l, g, a := x^('"'*lowBits), x^('\\'*lowBits), x^('<'*lowBits), x^('>'*lowBits), x^('&'*lowBits)
+	bad := (x-0x20*lowBits)&^x | (q-lowBits)&^q | (b-lowBits)&^b |
+		(l-lowBits)&^l | (g-lowBits)&^g | (a-lowBits)&^a
+	return bad&highBits == 0
 }
