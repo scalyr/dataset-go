@@ -129,6 +129,9 @@ GitHub Actions are pinned to commit SHAs with a `# vX.Y.Z` comment, and `zizmor`
 
 ## Tests
 
+[`TESTING.md`](TESTING.md) maps where each kind of test lives, how to run it and which workflow runs
+it. The rules:
+
 - Always run tests with `-race`, as the Make targets do. The library is concurrent by design, and race
   failures here are real bugs.
 - Tests that take more than a few seconds go in a `*_long_running_test.go` file with

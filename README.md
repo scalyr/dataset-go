@@ -63,6 +63,8 @@ see [CHANGELOG.md](CHANGELOG.md) document.
 AI coding agents: see [AGENTS.md](AGENTS.md) (also loaded by Claude Code through `CLAUDE.md`).
 `make help` lists the Make targets.
 
+See [TESTING.md](TESTING.md) for the kinds of tests, how to run them and what CI runs.
+
 ### Dev tools and pre-commit hooks
 
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/) and Go. uv installs the
