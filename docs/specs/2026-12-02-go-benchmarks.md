@@ -19,7 +19,7 @@ What was decided:
 ### 1. Shared helpers (root module, `internal/`, stdlib only)
 
 **`internal/eventgen`** is a deterministic port of `logs-generator/generate.py`, extended with the knobs the client needs.
-- `type Config struct { Seed int64; Count int; MsgLenMu, MsgLenSigma float64; Attrs, AttrLen int; Keys int; KeyAttr string }`
+- `type Config struct { Seed uint64; Count int; MsgLenMu, MsgLenSigma float64; Attrs, AttrLen int; Keys int; KeyAttr string }`
 - `func Bundles(cfg Config) ([]*add_events.EventBundle, error)` uses `rand.New(rand.NewPCG(seed, ...))`.
   - Message length is `NormFloat64()*sigma+mu`, clamped at 0.
   - Text is drawn from a fixed word table rather than all `A`, so gzip ratios are realistic.
@@ -57,7 +57,7 @@ Every benchmark calls `b.ReportAllocs()` and uses `b.Loop()` (Go ≥ 1.24; go.mo
 | `pkg/buffer/buffer_bench_test.go` | `BenchmarkAddBundle/{small,typical,nearLimit,trimmed}`: `trimmed` has an attribute big enough to hit the trimming path near `LimitBufferSize`. Each iteration reuses a fresh buffer, rebuilt with the timer stopped when it fills. `BenchmarkPayload/full`: one buffer filled to `ShouldSentBufferSize`. |
 | `pkg/api/request/request_bench_test.go` | `BenchmarkHttpRequest/{small,full}`: `NewApiRequest(...).WithWriteLog(...).WithPayload(p).WithUserAgent(...).HttpRequest()`, with `p` from `Buffer.Payload()`. |
 | `pkg/client/key_bench_test.go` (in package) | `BenchmarkExtractKeyAndUpdateInfo/{groupBy=3,groupBy=32}` |
-| `pkg/client/add_events_bench_test.go` (in package) | `BenchmarkAddEvents/{keys=1,keys=100}x{groupBy=3,groupBy=32}`: one `NewClient` per sub-benchmark, outside the loop, with `zap.NewNop()`, against `httptest.NewServer(dummyserver.New(drain).Handler())`. Each iteration does `AddEvents(batch)` with a pre-generated batch of 1000 events. After the loop, `Shutdown()` is timed, so the sends are counted. It then checks `Statistics().Events.Processed() == b.N*len(batch)` and that there are no broken or dropped events (it calls `b.Fatal` on a mismatch), and reports `events/s` with `b.ReportMetric`. |
+| `pkg/client/add_events_bench_test.go` (in package) | `BenchmarkAddEvents/sessions={1,10}/groupBy={3,32}`: one `NewClient` per sub-benchmark, outside the loop, with `zap.NewNop()`, against a drain-only `dummyserver` on `httptest`. Each iteration calls `AddEvents` with a copy of a pre-generated batch of 1000 typical events (AddEvents mutates the attributes, so a batch cannot be reused). Buffers are sent by size only (`MaxLifetime` 1h). The pipeline is back-pressured, so the timed loop includes building and sending the buffers that fill up; the partly filled buffers left at the end are sent by `Shutdown()` after the loop, untimed. It then checks that every sent event was processed and none were dropped or broken (`b.Fatal` on a mismatch), and reports `events/s`. 100 sessions were dropped from the plan: at about 5,000 events per 5 MB buffer, no session buffer would fill within the benchmark time. |
 
 The whole suite must finish in under about 2 minutes at the default `-benchtime` and `-count=1`. If it doesn't, shrink the inputs instead of lowering `benchtime`. The benchmarks use no network beyond loopback `httptest` and no `time.Sleep`. `make test` does not run them, because it has no `-bench`.
 
