@@ -1,6 +1,6 @@
 # Spec: Go benchmarks for the hot path
 
-Status: Approved
+Status: Implemented 2026-12-02 — historical snapshot, not maintained
 Last reviewed: 2026-12-02
 Ticket: DPDV-20230
 
@@ -25,14 +25,15 @@ What was decided:
   - Text is drawn from a fixed word table rather than all `A`, so gzip ratios are realistic.
   - `KeyAttr` is filled with `i % Keys`, which sets the `group_by` cardinality, and therefore the number of sessions and buffers.
 - `func Lines(cfg Config, w io.Writer) error` writes the Python tool's `"<len> <text>"` line format. The standalone program uses it.
-- `Validate()` rejects negative `Count`, `Attrs`, `AttrLen` and `MsgLenSigma`, and `Keys < 1` when `KeyAttr` is set.
+- `Validate()` rejects negative `Count`, `Attrs`, `AttrLen` and `MsgLenSigma`, a NaN sigma, a NaN or infinite `MsgLenMu`, `Keys < 1` when `KeyAttr` is set, and `Keys` without `KeyAttr`.
 
 **`internal/dummyserver`** is a port of `dummy-server/main.py` without the deflate/HOCON `fix_json` hack.
 - `New(opts ...Option) *Server` and `(*Server).Handler() http.Handler`.
 - Routes: `POST /addEvents` and `POST /api/addEvents`, `GET /stats` (JSON), `GET /params` (changes settings at runtime, as in Python), `GET /`.
 - Options and params: HTTP status, API status and message, `Retry-After`, fixed delay, and `Decode` (gzip+JSON decode that counts events) versus drain-only (cheapest for client benchmarks).
 - Stats are kept with atomics: `Requests`, `Failures`, `Events`, `BytesCompressed`, `BytesRaw`. There is no per-User-Agent split; YAGNI.
-- A bad gzip or bad JSON returns 400 with `{"status":"error/client/badParam"}` and is counted as a failure.
+- With `Decode`, a bad gzip or bad JSON body returns 400 with `{"status":"error/client/badParam"}` and is counted as a failure. A body that decodes to more than `MaxDecodedBytes` (64 MiB, configurable) returns 413. Drain-only mode accepts any body.
+- `/params` validates its values (`http_code` 0 or 100..999, `delay_ms` at most one hour, `retry_after_s` at most one day), so a typo cannot make the handler panic.
 - The success body is `{"status":"success","bytesCharged":N}`, which `add_events.AddEventsResponse` parses.
 
 **Why both helpers live in `internal/`:** an internal package adds nothing to the exported contract with contrib. The example modules can still import it if their module path is under `github.com/scalyr/dataset-go/` (the same pattern `golang.org/x/tools/gopls` uses with `x/tools/internal`). The existing `examples/*` use `module client` and so on, so the new modules must use the full path.
@@ -44,7 +45,7 @@ What was decided:
   - Extra flags: `--attrs`, `--attr-len`, `--keys`, and `--format text|json`, where `json` writes one EventBundle per line.
   - Output goes to stdout.
 - `examples/dummy-server` (`module github.com/scalyr/dataset-go/examples/dummy-server`).
-  - Flags: `--addr :8000`, `--status`, `--delay`, `--retry-after`, `--decode`.
+  - Flags: `--addr` (default `127.0.0.1:8000`, because `/params` has no authentication), `--status`, `--delay`, `--retry-after`, `--decode`.
   - It serves `dummyserver.Handler()` and shuts down on SIGINT/SIGTERM.
 - Confirm that `make build-examples` and `scripts/install-dev-tools*`/lint pick up new `examples/*` directories automatically. Wire them in if not.
 
@@ -57,28 +58,33 @@ Every benchmark calls `b.ReportAllocs()` and uses `b.Loop()` (Go ≥ 1.24; go.mo
 | `pkg/buffer/buffer_bench_test.go` | `BenchmarkAddBundle/{small,typical,nearLimit,trimmed}`: `trimmed` has an attribute big enough to hit the trimming path near `LimitBufferSize`. Each iteration reuses a fresh buffer, rebuilt with the timer stopped when it fills. `BenchmarkPayload/full`: one buffer filled to `ShouldSentBufferSize`. |
 | `pkg/api/request/request_bench_test.go` | `BenchmarkHttpRequest/{small,full}`: `NewApiRequest(...).WithWriteLog(...).WithPayload(p).WithUserAgent(...).HttpRequest()`, with `p` from `Buffer.Payload()`. |
 | `pkg/client/key_bench_test.go` (in package) | `BenchmarkExtractKeyAndUpdateInfo/{groupBy=3,groupBy=32}` |
-| `pkg/client/add_events_bench_test.go` (in package) | `BenchmarkAddEvents/sessions={1,10}/groupBy={3,32}`: one `NewClient` per sub-benchmark, outside the loop, with `zap.NewNop()`, against a drain-only `dummyserver` on `httptest`. Each iteration calls `AddEvents` with a copy of a pre-generated batch of 1000 typical events (AddEvents mutates the attributes, so a batch cannot be reused). Buffers are sent by size only (`MaxLifetime` 1h). The pipeline is back-pressured, so the timed loop includes building and sending the buffers that fill up; the partly filled buffers left at the end are sent by `Shutdown()` after the loop, untimed. It then checks that every sent event was processed and none were dropped or broken (`b.Fatal` on a mismatch), and reports `events/s`. 100 sessions were dropped from the plan: at about 5,000 events per 5 MB buffer, no session buffer would fill within the benchmark time. |
+| `pkg/client/add_events_bench_test.go` (in package) | `BenchmarkAddEvents/groupBy={3,32}`: one `NewClient` per sub-benchmark, outside the loop, with `zap.NewNop()`, against a drain-only `dummyserver` on `httptest`. One op is exactly one buffer: `AddEvents` with as many fixed-size events as fill one buffer (found at setup by running the client's own key extraction and buffering), until the server has received that buffer. So no partly filled buffer is left over, nothing is sent after the timer stops, and the result does not depend on `b.N`. The cost is that `AddEvents` and the send do not overlap as under continuous load, and one session only. Each op copies its events first because `AddEvents` mutates them (at most about 2% of the time). After the loop it checks that every sent event was processed, none were dropped or broken, and the server got one request per op (`b.Fatal` on a mismatch), and reports `events/s`. Multi-session and the `sessions=100` case from the plan were dropped: in a time-bounded loop they leave most events in unsent buffers. |
 
 The whole suite must finish in under about 2 minutes at the default `-benchtime` and `-count=1`. If it doesn't, shrink the inputs instead of lowering `benchtime`. The benchmarks use no network beyond loopback `httptest` and no `time.Sleep`. `make test` does not run them, because it has no `-bench`.
 
 ### 4. Make targets and the compare script
 
 ```make
-BENCH ?= .            # -bench regexp
-BENCH_COUNT ?= 1      # bench-compare defaults to 6: benchstat needs >=6 runs for a p-value
-BASE ?= main
-bench: ## Run the Go benchmarks
+BENCH ?= .
+BENCH_COUNT ?= 1
+.PHONY: bench
+bench: ## Run the Go benchmarks (BENCH=regexp, BENCH_COUNT=n)
 	go test -run '^$$' -bench '$(BENCH)' -benchmem -count=$(BENCH_COUNT) ./...
-bench-compare: ## Compare benchmarks on BASE with the working tree (benchstat)
-	./scripts/bench-compare.sh '$(BASE)'
+
+BASE ?= main
+.PHONY: bench-compare
+bench-compare: ## Compare the benchmarks of BASE (default main) with the working tree
+	BENCH='$(BENCH)' ./scripts/bench-compare.sh '$(BASE)'
 ```
+
+`BENCH_COUNT` reaches the script only from the command line or the environment, so `bench-compare` uses the script's default of 6.
 
 `scripts/bench-compare.sh BASE`:
 1. Resolve `BASE` with `git rev-parse --verify`. Exit non-zero with a clear message if it does not resolve.
 2. Run `git worktree add --detach "$tmp/base" BASE`, with `trap` cleanup (`git worktree remove --force` plus `rm -rf`) that runs on every exit path.
 3. Run the benchmarks in the base worktree, then in the current working tree. Both use `-count=${BENCH_COUNT:-6}` and the same `BENCH`, and write to `$tmp`.
 4. If the base has no benchmarks (true for this first PR), say so and print the head results alone.
-5. Run `./scripts/go-tool.sh benchstat base.txt head.txt`.
+5. Run `./scripts/go-tool.sh benchstat base=base.txt head=head.txt` (or `head=head.txt` alone when the base has no benchmarks).
 6. If `BENCH_OUT` is set (CI uses it), copy the raw and benchstat files there. Otherwise nothing is left behind.
 
 benchstat is added to the `tool (...)` block in `tools/go.mod` as `golang.org/x/perf/cmd/benchstat` and run through `scripts/go-tool.sh`, so it is pinned the same way as the other tools. Satisfy whatever `scripts/install-dev-tools_test.sh` checks.
@@ -87,7 +93,7 @@ benchstat is added to the `tool (...)` block in `tools/go.mod` as `golang.org/x/
 
 - Triggers: `pull_request` to main, `schedule` (nightly), `workflow_dispatch`.
 - It runs on ubuntu-latest with the primary Go version from `scripts/go-versions.sh`, and checkout uses `fetch-depth: 0` and `persist-credentials: false`.
-- PR runs do `BENCH_OUT=… make bench-compare BASE=origin/${{ github.base_ref }}`. Nightly and dispatch runs do `make bench`.
+- PR runs do `BENCH_OUT=… ./scripts/bench-compare.sh "origin/${BASE_REF}"`, with `github.base_ref` passed through `env`. Nightly and dispatch runs do `make bench BENCH_COUNT=6 | tee …` under `shell: bash`, so `pipefail` keeps a failing benchmark from being masked.
 - The output goes to `$GITHUB_STEP_SUMMARY` and is uploaded as an artifact.
 - Actions are pinned to SHAs, `permissions: contents: read`, and there is no `pull_request_target`, so it passes zizmor.
 - It is **not** a required check. It fails only if a benchmark crashes or its correctness check fails, never because of a slowdown.
@@ -110,7 +116,7 @@ benchstat is added to the `tool (...)` block in `tools/go.mod` as `golang.org/x/
 4. `make test` does not run the benchmarks, and the benchmarks use no `time.Sleep` and no non-loopback network.
 5. If `BenchmarkAddEvents` processes a different number of events than it sent, or drops or breaks any, it fails.
 6. The same `eventgen.Config` produces byte-identical output on every run. A negative `Count`, `Attrs`, `AttrLen` or sigma returns an error.
-7. `dummyserver` answers a valid gzip addEvents request with 200 and a body that `AddEventsResponse` parses as `success`. It answers a bad gzip body with 400 and counts it in `Failures`.
+7. `dummyserver` answers a valid gzip addEvents request with 200 and a body that `AddEventsResponse` parses as `success`. With `Decode`, it answers a bad gzip body with 400 and counts it in `Failures`.
 8. The `Benchmarks` workflow runs on a PR, writes the benchstat table to the job summary, and is green on `main` nightly. The README records the CI decision and the threshold. AGENTS.md refers to the new targets and no longer lists the gap.
 
 ## Tests (all five categories)
@@ -134,7 +140,7 @@ benchstat is added to the `tool (...)` block in `tools/go.mod` as `golang.org/x/
   - Cleanup: no worktree is left after success, after failure, or when the base has no benchmarks.
   - `BENCH_OUT` gets the copied files.
   - Add it to `make test-scripts` and to the `code-quality.yaml` step.
-- **The benchmarks themselves:** CI and the script test run them as smoke tests with `-benchtime=1x`, so they cannot rot.
+- **The benchmarks themselves:** the `Benchmarks` workflow runs them on every PR and nightly, so they cannot rot. The script test uses a fake `go` and never runs them.
 
 ## Files
 
