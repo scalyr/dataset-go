@@ -55,7 +55,46 @@ allocations per event matter more than brevity or elegance. The hot path has two
   design gives each session one goroutine (`I3`).
 - Log levels: no `Info` or `Debug` logs for each event. If an expensive `zap` field is unavoidable,
   build it only when the level is enabled (`Logger.Core().Enabled(...)`).
-- If a PR claims a speed-up, include a `testing.B` benchmark run with `-benchmem` (see "Known gaps").
+- A PR that touches the hot path includes `make bench-compare BASE=main` output (below) and the
+  `make stress-test` numbers. A PR that claims a speed-up must show it in `bench-compare`.
+
+### Benchmarking a hot-path change
+
+`make bench-compare BASE=main` runs the `testing.B` benchmarks on `main` (in a temporary worktree)
+and on your working tree, and prints a `benchstat` table. It takes about nine minutes. Paste the
+table into the PR. Treat a delta as real only when benchstat gives `p < 0.05` and it is at least
+10%; anything smaller is noise on a laptop too, so rerun with `BENCH_COUNT=10` before claiming it.
+`make bench BENCH=AddBundle` runs a subset once for a quick look.
+
+The benchmarks cover `Buffer.AddBundle`, `Buffer.Payload`, `ApiRequest.HttpRequest`, the session
+key, and `AddEvents` end to end against `internal/dummyserver`. `AddBundle` includes trimming one
+huge attribute and trimming an event with 1500 attributes. The `AddEvents` cases:
+
+- `size/...`: every session gets exactly the events that fill one buffer, so the buffer is sent
+  because it is full. They vary the session count, the concurrent `AddEvents` callers and the
+  number of `group_by` keys.
+- `lifetime/...`: 100 sessions get a few events each, and the buffers are sent when `MaxLifetime`
+  (20 ms) passes. `ns/op` includes that wait; compare `cpu-ns/op` instead.
+- `trimmed/...`: every session gets one event larger than `LimitBufferSize`, which the client trims.
+- `batch/size=N`: as `size/sessions=1/groupBy=3` (1000 events per call), with `N` events per
+  `AddEvents` call.
+- `meter/...`: as `size/sessions=1/groupBy=3`, with the metrics recorded by the OpenTelemetry SDK,
+  as in the collector. The other cases record no metrics.
+- `retry/...`: as `size/sessions=1/groupBy=3`, but the server answers the first attempt of every
+  buffer with 503, so the payload is built, compressed and sent twice. The client waits up to a
+  second before the retry, so compare `cpu-ns/op`.
+- `delay/...`: as `lifetime/...`, with a server that takes 5 ms per request. The client sends one
+  buffer at a time, so `ns/op` is at least sessions × 5 ms.
+
+An op ends when the server has received every buffer the op filled, and leaves no partial buffer
+behind, so the numbers do not depend on `b.N`. After the loop the benchmark fails if any event was
+lost, dropped or broken, or the server did not get one request per session per op. `cpu-ns/op`
+is the process CPU time (user plus system) per op, and is not reported on Windows. The
+16-session, `retry` and `delay` cases run only once or twice per `-count`, so they are the noisiest. Most inputs come
+from `internal/eventgen` (`eventgen.Small`, `eventgen.Typical`), so the packages measure the same
+events. The large-event and session-key benchmarks build their own. Keep
+benchmark names stable: `bench-compare` matches them across commits. A new hot-path function gets
+a benchmark in the same PR.
 
 ### Stress testing a hot-path change
 
@@ -95,7 +134,9 @@ Run `make help` for the full list. These are the targets that matter:
 | `make lint`                   | Run the pre-commit hooks: Go linters and formatters, shellcheck, actionlint, zizmor, schema checks |
 | `make test-scripts`           | Run the tests for the shell scripts in `scripts/`                           |
 | `make stress-test`            | Stress test the library through `examples/stress` (takes a few minutes)     |
-| `make build-examples`         | Check that every module in `examples/` still builds against the library     |
+| `make bench`                  | Run the Go benchmarks once (`BENCH=regexp`, `BENCH_COUNT=n`), under a minute |
+| `make bench-compare BASE=main`| Compare the benchmarks of `BASE` with the working tree using `benchstat`    |
+| `make build-examples`         | Check that every module in `examples/` still builds and passes its tests    |
 | `make test-otel-contrib`      | Run contrib's `datasetexporter` lint and tests against this checkout (needs network) |
 | `scripts/run-example-client.sh` | Send events through `examples/client` to a real DataSet and query them back (needs `SCALYR_SERVER`, `SCALYR_WRITELOG_TOKEN`, `SCALYR_READLOG_TOKEN`) |
 | `make test-many-times COUNT=5`| Find flaky tests (the default `COUNT` is 50)                                |
@@ -109,6 +150,9 @@ as a remote hook repo or a binary from `PATH`. `scripts/install-dev-tools_test.s
 GitHub Actions are pinned to commit SHAs with a `# vX.Y.Z` comment, and `zizmor` rejects tag pins.
 
 ## Tests
+
+[`TESTING.md`](TESTING.md) maps where each kind of test lives, how to run it and which workflow runs
+it. The rules:
 
 - Always run tests with `-race`, as the Make targets do. The library is concurrent by design, and race
   failures here are real bugs.
@@ -146,6 +190,5 @@ GitHub Actions are pinned to commit SHAs with a `# vX.Y.Z` comment, and `zizmor`
 
 Delete an entry when its ticket is done.
 
-- DPDV-20230: there are no Go benchmarks and no `bench-compare` target yet.
 - DPDV-20231: on `windows-latest` the stress steps run under `pwsh`, which does not execute the `.sh`
   script. The step passes with no output, so a green Windows stress job proves nothing.
