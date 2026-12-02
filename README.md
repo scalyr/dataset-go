@@ -126,7 +126,7 @@ load-test tools.
 
 CI: the `Benchmarks` workflow runs `bench-compare` against the base branch on every PR and writes
 the table to the job summary. It does the same for every push to `main`, against the previous tip,
-so each merge has its own comparison. It also benchmarks `main` nightly and on demand. **It is
+so each merge has its own comparison. It also benchmarks `main` weekly, to catch drift that no commit causes (a new Go release or runner image), and on demand. **It is
 informational only.** Shared GitHub runners vary by more than the changes it should detect, so the
 job never fails because something got slower, and it is not a required check. It fails only when
 a benchmark itself fails, for example when `AddEvents` loses events. Threshold: treat a difference

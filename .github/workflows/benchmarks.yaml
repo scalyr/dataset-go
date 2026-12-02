@@ -12,7 +12,9 @@ on:
     branches:
       - main
   schedule:
-    - cron: '0 5 * * *'
+    # Weekly: pushes to main already run it for every merge. This catches drift
+    # that no commit causes, such as a new Go release or runner image.
+    - cron: '0 5 * * 1'
   workflow_dispatch:
 
 permissions:
