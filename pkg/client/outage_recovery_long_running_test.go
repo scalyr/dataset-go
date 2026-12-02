@@ -42,6 +42,8 @@ const (
 	outageSessionAttr = "session"
 	outageMessageAttr = "message"
 	outageSessions    = 4
+	outageLifetime    = 20 * time.Millisecond
+	outageBatchPause  = 2 * outageLifetime
 )
 
 // outageServer accepts requests like DataSet, except while down is set: then it
@@ -97,7 +99,7 @@ func newOutageClient(t *testing.T, url string, maxElapsed time.Duration) *DataSe
 	defaults := buffer_config.NewDefaultDataSetBufferSettings()
 	settings, err := defaults.WithOptions(
 		buffer_config.WithGroupBy([]string{outageSessionAttr}),
-		buffer_config.WithMaxLifetime(20*time.Millisecond),
+		buffer_config.WithMaxLifetime(outageLifetime),
 		buffer_config.WithRetryInitialInterval(50*time.Millisecond),
 		buffer_config.WithRetryMaxInterval(time.Second),
 		buffer_config.WithRetryMultiplier(1.5),
@@ -155,7 +157,10 @@ func sendAll(t *testing.T, c *DataSetClient, total, batchSize int, afterBatch fu
 		if afterBatch != nil {
 			afterBatch(batch)
 		}
-		time.Sleep(5 * time.Millisecond)
+		// The session sends a buffer MaxLifetime after its last event, so the
+		// pause between batches must be longer than that for sends to happen
+		// while the events are still coming.
+		time.Sleep(outageBatchPause)
 	}
 	return rejected
 }
@@ -193,7 +198,7 @@ func TestOutageThenRecoveryDeliversEverything(t *testing.T) {
 
 	assert.True(t, recovered.Load(), "the run ended before the outage did, so it proved nothing")
 	assert.Positive(t, server.failed.Load(), "the server never answered 530")
-	t.Logf("AddEvents rejected %d batches during the outage", rejected)
+	assert.Positive(t, rejected, "AddEvents never told the caller about the outage (C5)")
 
 	unique, duplicates := server.acceptedCounts()
 	assert.Equal(t, total, unique, "events missing at the server")
