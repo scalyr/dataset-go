@@ -115,8 +115,11 @@ minute. `make bench-compare BASE=main` runs them six times on `BASE`, in a tempo
 six times on the working tree, then prints a
 [`benchstat`](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat) comparison. `BENCH=regexp`
 picks benchmarks, `BENCH_COUNT=n` changes the number of runs and `BENCH_TIME` sets `-benchtime`.
-benchstat is pinned in `tools/go.mod`. Most inputs come from `internal/eventgen`. `AddEvents` is
-measured one full buffer per op against `internal/dummyserver`. These two packages are the Go versions of the
+benchstat is pinned in `tools/go.mod`. Most inputs come from `internal/eventgen`. `AddEvents` runs
+end to end against `internal/dummyserver`, with one or many sessions and concurrent callers. It
+covers buffers sent because they are full, buffers sent when `MaxLifetime` passes, and events
+trimmed for being larger than a buffer (see AGENTS.md → "Benchmarking a hot-path change"). These
+two packages are the Go versions of the
 [logs-generator](examples/logs-generator/README.md) and [dummy-server](examples/dummy-server/README.md)
 load-test tools.
 

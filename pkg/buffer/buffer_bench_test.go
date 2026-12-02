@@ -64,8 +64,10 @@ func bigBundle(n int) *add_events.EventBundle {
 //   - nearLimit and trimmed include NewBuffer, which only allocates empty maps;
 //     their cost is the serialisation (and trimming) of the large event.
 //   - nearLimit adds one event just below LimitBufferSize to a new buffer.
-//   - trimmed adds one event above LimitBufferSize to a new buffer, which takes
-//     the attribute-trimming path.
+//   - trimmed adds one event above LimitBufferSize, in one huge attribute, to
+//     a new buffer, which takes the attribute-trimming path.
+//   - trimmedManyAttrs does the same with 1500 attributes of 5 kB, so the
+//     trimming sorts and keeps most of them.
 func BenchmarkAddBundle(b *testing.B) {
 	for _, tc := range []struct {
 		name string
@@ -106,17 +108,26 @@ func BenchmarkAddBundle(b *testing.B) {
 		{"trimmed", int(LimitBufferSize) + 1024*1024},
 	} {
 		b.Run(tc.name, func(b *testing.B) {
-			bundle := bigBundle(tc.size)
-			b.SetBytes(int64(tc.size))
-			b.ReportAllocs()
-			for b.Loop() {
-				buf := benchBuffer(b)
-				status, err := buf.AddBundle(bundle)
-				if err != nil || status != Added {
-					b.Fatalf("status %v, error %v", status, err)
-				}
-			}
+			benchAddOneBig(b, bigBundle(tc.size), tc.size)
 		})
+	}
+	b.Run("trimmedManyAttrs", func(b *testing.B) {
+		bundle := benchBundles(b, eventgen.Config{Seed: 1, MsgLenMu: 200, Attrs: 1500, AttrLen: 5000}, 1)[0]
+		benchAddOneBig(b, bundle, 1500*5000)
+	})
+}
+
+// benchAddOneBig adds bundle, of about size bytes, to a new buffer per op.
+func benchAddOneBig(b *testing.B, bundle *add_events.EventBundle, size int) {
+	b.Helper()
+	b.SetBytes(int64(size))
+	b.ReportAllocs()
+	for b.Loop() {
+		buf := benchBuffer(b)
+		status, err := buf.AddBundle(bundle)
+		if err != nil || status != Added {
+			b.Fatalf("status %v, error %v", status, err)
+		}
 	}
 }
 
