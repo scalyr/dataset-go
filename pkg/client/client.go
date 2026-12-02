@@ -310,6 +310,12 @@ func (client *DataSetClient) sendBufferWithRetryPolicy(buf *buffer.Buffer) bool 
 			)
 			lastHttpStatus = uint32(response.ResponseObj.StatusCode)
 			client.LastHttpStatus.Store(lastHttpStatus)
+			if err == nil && isRetryableStatus(lastHttpStatus) {
+				// A failure the server reported in a well-formed response has no
+				// err, but it must still start the error state (C5): AddEvents
+				// rejects batches until the retries succeed or give up.
+				client.setLastErrorTimestamp(time.Now())
+			}
 		}
 
 		zaps = append(
@@ -607,8 +613,8 @@ func (client *DataSetClient) setLastErrorTimestamp(timestamp time.Time) {
 }
 
 func (client *DataSetClient) lastErrorTimestamp() time.Time {
-	client.retryAfterMu.RLock()
-	defer client.retryAfterMu.RUnlock()
+	client.lastErrorMu.RLock()
+	defer client.lastErrorMu.RUnlock()
 	return client.lastErrorTs
 }
 
