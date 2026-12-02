@@ -58,6 +58,7 @@ jobs:
         run: ./scripts/bench-compare.sh "origin/${BASE_REF}"
       - name: Run the benchmarks
         if: github.event_name != 'pull_request'
+        shell: bash  # adds -o pipefail, so a failing benchmark is not masked by tee
         env:
           BENCH_OUT: ${{ runner.temp }}/bench-results
         run: |
