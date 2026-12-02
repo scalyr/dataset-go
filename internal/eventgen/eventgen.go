@@ -79,6 +79,16 @@ type Config struct {
 	Keys    int
 }
 
+// Small and Typical are the shapes the benchmarks use, so that every package
+// measures the same events. Small is a bare log line (about 150 bytes
+// serialised). Typical is a log record from a collector with a handful of
+// resource and record attributes (about 1.2 kB serialised). Set Count, and
+// KeyAttr/Keys if needed, on a copy.
+var (
+	Small   = Config{Seed: 1, MsgLenMu: 50, MsgLenSigma: 10}
+	Typical = Config{Seed: 1, MsgLenMu: 200, MsgLenSigma: 50, Attrs: 8, AttrLen: 100}
+)
+
 // Validate reports the first invalid field.
 func (c Config) Validate() error {
 	switch {
