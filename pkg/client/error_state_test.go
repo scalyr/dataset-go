@@ -118,9 +118,10 @@ func TestNonRetryableStatusDoesNotPutClientInErrorState(t *testing.T) {
 	_ = c.Shutdown()
 }
 
-// Once the retry budget is spent and the buffer dropped, the error state
-// expires: the caller is not rejected forever by an outage that was given up on.
-func TestErrorStateExpiresAfterRetryBudget(t *testing.T) {
+// Once the retry budget is spent and the buffer dropped, nothing is retried
+// any more, so the client must stop rejecting at once and let the next batch
+// probe the server, rather than reject for another budget.
+func TestErrorStateEndsWhenBufferIsDropped(t *testing.T) {
 	var status atomic.Int32
 	status.Store(http.StatusServiceUnavailable)
 	server := statusServer(t, &status, jsonError)
@@ -130,9 +131,13 @@ func TestErrorStateExpiresAfterRetryBudget(t *testing.T) {
 	waitFor(t, "client never saw the error status", 10*time.Second, func() bool {
 		return c.LastHttpStatus.Load() == http.StatusServiceUnavailable
 	})
-	require.Error(t, c.AddEvents(oneEvent(2)), "AddEvents must reject while the retries run")
-	waitFor(t, "the error state never expired", 15*time.Second, func() bool { return c.AddEvents(oneEvent(3)) == nil })
-	assert.Positive(t, c.statistics.BuffersDropped())
+	rejecting, _ := c.isInErrorState()
+	require.True(t, rejecting, "the client must reject while the retries run")
+
+	waitFor(t, "the buffer was never dropped", 15*time.Second, func() bool { return c.statistics.BuffersDropped() == 1 })
+	rejecting, err := c.isInErrorState()
+	assert.False(t, rejecting, "still rejecting after the buffer was dropped: %v", err)
+	assert.NoError(t, c.AddEvents(oneEvent(2)))
 	_ = c.Shutdown()
 }
 

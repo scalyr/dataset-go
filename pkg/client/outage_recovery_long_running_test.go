@@ -188,6 +188,12 @@ func TestOutageThenRecoveryDeliversEverything(t *testing.T) {
 	rejected := sendAll(t, c, total, batchSize, func(batch int) {
 		if batch == outageAt {
 			server.down.Store(true)
+			// Do not send on until the client has seen the failure, so that
+			// the rejections do not depend on how fast the buffers are sent.
+			defer func() {
+				require.Eventually(t, func() bool { return c.LastHttpStatus.Load() == 530 }, 10*time.Second, 10*time.Millisecond,
+					"the client never saw the 530")
+			}()
 			timer = time.AfterFunc(outageFor, func() {
 				server.down.Store(false)
 				recovered.Store(true)
