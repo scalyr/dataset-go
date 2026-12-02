@@ -1,0 +1,87 @@
+name: Benchmarks
+
+# Informational only, see README -> "Benchmarks". Shared runners are too noisy
+# to gate on: this job fails only when a benchmark itself fails (a crash or a
+# broken correctness check), never because something got slower. It is not a
+# required check, so it needs no merge_group trigger.
+on:
+  pull_request:
+    branches:
+      - main
+  schedule:
+    - cron: '0 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  versions:
+    name: Resolve Go versions
+    runs-on: ubuntu-latest
+    outputs:
+      primary: ${{ steps.read.outputs.primary }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: read
+        shell: bash  # adds -o pipefail, so a script failure is not masked by tee
+        run: ./scripts/go-versions.sh | tee -a "$GITHUB_OUTPUT"
+
+  benchmarks:
+    name: Benchmarks
+    needs: [versions]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # bench-compare checks out the base branch
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ needs.versions.outputs.primary }}
+          cache: true
+      # The PR checkout is the merge commit, so comparing it with the base
+      # branch's tip measures exactly what the PR changes.
+      - name: Compare with the base branch
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          BENCH_OUT: ${{ runner.temp }}/bench-results
+        run: ./scripts/bench-compare.sh "origin/${BASE_REF}"
+      - name: Run the benchmarks
+        if: github.event_name != 'pull_request'
+        shell: bash  # adds -o pipefail, so a failing benchmark is not masked by tee
+        env:
+          BENCH_OUT: ${{ runner.temp }}/bench-results
+        run: |
+          mkdir -p "${BENCH_OUT}"
+          make bench BENCH_COUNT=6 | tee "${BENCH_OUT}/head.txt"
+          ./scripts/go-tool.sh benchstat "${BENCH_OUT}/head.txt" >"${BENCH_OUT}/benchstat.txt"
+      - name: Write the job summary
+        if: always()
+        env:
+          BENCH_OUT: ${{ runner.temp }}/bench-results
+        run: |
+          {
+            echo "## Benchmarks"
+            echo
+            echo "Informational only: see README -> Benchmarks for how to read this."
+            echo
+            echo '```'
+            cat "${BENCH_OUT}/benchstat.txt" 2>/dev/null || echo "no results, see the job log"
+            echo '```'
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bench-results
+          path: ${{ runner.temp }}/bench-results
+          if-no-files-found: ignore

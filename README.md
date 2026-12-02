@@ -48,6 +48,9 @@ Full example can be found in [examples/readme/](examples/readme/main.go)
 Examples are located in the [examples](examples) folder.
 * [simple client](examples/client/main.go) - simple client
 * [readme](examples/readme/main.go) - full example from readme
+* [stress](examples/stress/main.go) - stress test, see `make stress-test`
+* [logs-generator](examples/logs-generator/README.md) - deterministic synthetic logs for load tests
+* [dummy-server](examples/dummy-server/README.md) - fake `addEvents` API for load tests
 
 
 ## Release Notes and Changelog
@@ -59,6 +62,8 @@ see [CHANGELOG.md](CHANGELOG.md) document.
 
 AI coding agents: see [AGENTS.md](AGENTS.md) (also loaded by Claude Code through `CLAUDE.md`).
 `make help` lists the Make targets.
+
+See [TESTING.md](TESTING.md) for the kinds of tests, how to run them and what CI runs.
 
 ### Dev tools and pre-commit hooks
 
@@ -102,6 +107,30 @@ new Go release ships, the next CI run uses the new versions. The nightly runs
 make sure that happens within a day. A new Go release can therefore turn a
 nightly run red without any code change. `make go-versions` prints the current
 values, and `make test-scripts` runs the script's tests.
+
+### Benchmarks
+
+`make bench` runs the Go benchmarks for the hot path (`ns/op`, `B/op`, `allocs/op`) in under a
+minute. `make bench-compare BASE=main` runs them six times on `BASE`, in a temporary worktree, and
+six times on the working tree, then prints a
+[`benchstat`](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat) comparison. `BENCH=regexp`
+picks benchmarks, `BENCH_COUNT=n` changes the number of runs and `BENCH_TIME` sets `-benchtime`.
+benchstat is pinned in `tools/go.mod`. Most inputs come from `internal/eventgen`. `AddEvents` runs
+end to end against `internal/dummyserver`, with one or many sessions and concurrent callers. It
+covers buffers sent because they are full, buffers sent when `MaxLifetime` passes, events trimmed
+for being larger than a buffer, the number of events per call, metrics recorded with the
+OpenTelemetry SDK, retries, and a slow server (see AGENTS.md → "Benchmarking a hot-path change"). These
+two packages are the Go versions of the
+[logs-generator](examples/logs-generator/README.md) and [dummy-server](examples/dummy-server/README.md)
+load-test tools.
+
+CI: the `Benchmarks` workflow runs `bench-compare` against the base branch on every PR and writes
+the table to the job summary. It also benchmarks `main` nightly and on demand. **It is
+informational only.** Shared GitHub runners vary by more than the changes it should detect, so the
+job never fails because something got slower, and it is not a required check. It fails only when
+a benchmark itself fails, for example when `AddEvents` loses events. Threshold: treat a difference
+as real only when benchstat reports `p < 0.05` **and** the change is at least 10%. Confirm anything
+that matters locally with `make bench-compare BENCH_COUNT=10`.
 
 ### Testing against the OpenTelemetry exporter
 
