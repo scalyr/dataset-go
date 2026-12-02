@@ -112,9 +112,9 @@ values, and `make test-scripts` runs the script's tests.
 minute. `make bench-compare BASE=main` runs them six times on `BASE`, in a temporary worktree, and
 six times on the working tree, then prints a
 [`benchstat`](https://pkg.go.dev/golang.org/x/perf/cmd/benchstat) comparison. `BENCH=regexp`
-picks benchmarks and `BENCH_COUNT=n` changes the number of runs. benchstat is pinned in
-`tools/go.mod`. The inputs come from `internal/eventgen`, and `AddEvents` is measured against
-`internal/dummyserver`, the Go versions of the
+picks benchmarks, `BENCH_COUNT=n` changes the number of runs and `BENCH_TIME` sets `-benchtime`.
+benchstat is pinned in `tools/go.mod`. Most inputs come from `internal/eventgen`. `AddEvents` is
+measured one full buffer per op against `internal/dummyserver`. These two packages are the Go versions of the
 [logs-generator](examples/logs-generator/README.md) and [dummy-server](examples/dummy-server/README.md)
 load-test tools.
 

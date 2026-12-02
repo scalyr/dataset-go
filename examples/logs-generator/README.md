@@ -16,6 +16,7 @@ the Python version, and `text` output keeps its `<length> <message>` line format
 The difference is the message: it is made of words rather than one repeated
 letter, so it compresses like real logs. The same flags always give the same output.
 
-`--format json` writes one `add_events.EventBundle` per line. `--attrs` and
-`--attr-len` add attributes, and `--keys N` adds a `key` attribute with `N`
-distinct values, for `group_by: [key]`.
+`--format json` writes one `add_events.EventBundle` per line. Only in that
+format, `--attrs` and `--attr-len` add attributes, and `--keys N` adds a `key`
+attribute with `N` distinct values, for `group_by: [key]`. The text format
+ignores these three flags.

@@ -67,10 +67,12 @@ table into the PR. Treat a delta as real only when benchstat gives `p < 0.05` an
 `make bench BENCH=AddBundle` runs a subset once for a quick look.
 
 The benchmarks cover `Buffer.AddBundle`, `Buffer.Payload`, `ApiRequest.HttpRequest`, the session
-key, and `AddEvents` end to end against `internal/dummyserver`. Their inputs come from
-`internal/eventgen` (`eventgen.Small`, `eventgen.Typical`), so every package measures the same
-events. Keep benchmark names stable: `bench-compare` matches them across commits. A new hot-path
-function gets a benchmark in the same PR.
+key, and `AddEvents` end to end against `internal/dummyserver`. One `AddEvents` op is exactly one
+buffer, from `AddEvents` to the server receiving it, so its numbers do not depend on `b.N`. Most
+inputs come from `internal/eventgen` (`eventgen.Small`, `eventgen.Typical`), so the packages
+measure the same events. The large-event and session-key benchmarks build their own. Keep
+benchmark names stable: `bench-compare` matches them across commits. A new hot-path function gets
+a benchmark in the same PR.
 
 ### Stress testing a hot-path change
 
