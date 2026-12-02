@@ -330,6 +330,14 @@ func (client *DataSetClient) sendBufferWithRetryPolicy(buf *buffer.Buffer) bool 
 				zap.Int("httpCode", response.ResponseObj.StatusCode),
 			)
 			lastHttpStatus = uint32(response.ResponseObj.StatusCode)
+			if isRetryableStatus(lastHttpStatus) {
+				// A failure the server reports in a well-formed response has no
+				// err, but it must still start the error state (C5): AddEvents
+				// rejects batches until the retries succeed or give up. The
+				// timestamp goes first, because isInErrorState reads it only
+				// for a retryable status.
+				client.setLastErrorTimestamp(time.Now())
+			}
 			client.LastHttpStatus.Store(lastHttpStatus)
 		}
 
@@ -354,6 +362,9 @@ func (client *DataSetClient) sendBufferWithRetryPolicy(buf *buffer.Buffer) bool 
 		if backoffDelay == backoff.Stop {
 			// throw away the batch
 			err = fmt.Errorf("max elapsed time expired %w", err)
+			// Nothing is retried any more, so stop rejecting: the next batch
+			// probes the server instead of waiting out another budget.
+			client.setLastErrorTimestamp(time.Time{})
 			client.onBufferDrop(buf, lastHttpStatus, err)
 			return false // exit loop (failed to send buffer)
 		}
