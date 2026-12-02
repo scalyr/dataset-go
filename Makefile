@@ -129,10 +129,10 @@ coverage-all: ## Coverage of all tests into coverage.html
 	$(GOCMD) tool cover -html=coverage.txt -o coverage.html
 
 .PHONY: build-examples
-build-examples: ## Build every module in examples/ (output discarded)
+build-examples: ## Build and test every module in examples/ (build output discarded)
 	for d in examples/*; do \
 		echo "Build example: $${d}"; \
-		(cd $${d}; go mod tidy && go build -race -o /dev/null) || exit 1; \
+		(cd $${d}; go mod tidy && go build -race -o /dev/null && go test -race -count=1 ./...) || exit 1; \
 	done;
 
 # The two scenarios CI runs, see .github/workflows/stress-tests.yaml.

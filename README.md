@@ -48,6 +48,9 @@ Full example can be found in [examples/readme/](examples/readme/main.go)
 Examples are located in the [examples](examples) folder.
 * [simple client](examples/client/main.go) - simple client
 * [readme](examples/readme/main.go) - full example from readme
+* [stress](examples/stress/main.go) - stress test, see `make stress-test`
+* [logs-generator](examples/logs-generator/README.md) - deterministic synthetic logs for load tests
+* [dummy-server](examples/dummy-server/README.md) - fake `addEvents` API for load tests
 
 
 ## Release Notes and Changelog
