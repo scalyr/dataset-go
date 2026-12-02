@@ -61,6 +61,8 @@ func bigBundle(n int) *add_events.EventBundle {
 //
 //   - small and typical cycle through pre-generated events into one buffer and
 //     start a new buffer, off the clock, when it is full.
+//   - nearLimit and trimmed include NewBuffer, which only allocates empty maps;
+//     their cost is the serialisation (and trimming) of the large event.
 //   - nearLimit adds one event just below LimitBufferSize to a new buffer.
 //   - trimmed adds one event above LimitBufferSize to a new buffer, which takes
 //     the attribute-trimming path.
@@ -78,15 +80,18 @@ func BenchmarkAddBundle(b *testing.B) {
 			b.ReportAllocs()
 			i := 0
 			for b.Loop() {
-				status, err := buf.AddBundle(bundles[i%len(bundles)])
-				if err != nil {
-					b.Fatal(err)
-				}
+				bundle := bundles[i%len(bundles)]
+				status, err := buf.AddBundle(bundle)
 				if status == TooMuch {
+					// Full: start a new buffer off the clock and add the
+					// same bundle again, so every op adds one bundle.
 					b.StopTimer()
 					buf = benchBuffer(b)
 					b.StartTimer()
-					continue
+					status, err = buf.AddBundle(bundle)
+				}
+				if err != nil || status != Added {
+					b.Fatalf("status %v, error %v", status, err)
 				}
 				i++
 			}

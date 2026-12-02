@@ -17,7 +17,6 @@
 package client
 
 import (
-	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -30,21 +29,22 @@ import (
 	"github.com/scalyr/dataset-go/internal/dummyserver"
 	"github.com/scalyr/dataset-go/internal/eventgen"
 	"github.com/scalyr/dataset-go/pkg/api/add_events"
+	"github.com/scalyr/dataset-go/pkg/buffer"
 	"github.com/scalyr/dataset-go/pkg/buffer_config"
 	"github.com/scalyr/dataset-go/pkg/config"
 	"github.com/scalyr/dataset-go/pkg/server_host_config"
 )
 
-const benchBatchSize = 1000
-
-// benchBatch returns benchBatchSize typical events spread over sessions keys
-// and carrying a group_by of groupBy attributes, and that group_by.
-func benchBatch(b *testing.B, sessions, groupBy int) ([]*add_events.EventBundle, []string) {
+// benchEvents returns typical events of one fixed size (no length variation),
+// all in one session, carrying a group_by of groupBy attributes, and that
+// group_by.
+func benchEvents(b *testing.B, count, groupBy int) ([]*add_events.EventBundle, []string) {
 	b.Helper()
 	cfg := eventgen.Typical
-	cfg.Count = benchBatchSize
+	cfg.MsgLenSigma = 0
+	cfg.Count = count
 	cfg.KeyAttr = "session"
-	cfg.Keys = sessions
+	cfg.Keys = 1
 	bundles, err := eventgen.Bundles(cfg)
 	if err != nil {
 		b.Fatal(err)
@@ -74,36 +74,66 @@ func cloneBatch(src []*add_events.EventBundle) []*add_events.EventBundle {
 	return dst
 }
 
-// BenchmarkAddEvents measures the whole client: AddEvents, the session
-// goroutines filling buffers, and sending them to an in-process server that
-// only drains the body. One op is one AddEvents call with benchBatchSize
-// events.
-//
-// The pipeline is back-pressured (unbuffered channels, one request at a time),
-// so the time per AddEvents call includes building and sending the buffers
-// that fill up meanwhile. Buffers are sent by size only: MaxLifetime is long
-// so that no timer fires during the measurement. The partly filled buffers
-// left at the end are sent by Shutdown, outside the measurement.
-func BenchmarkAddEvents(b *testing.B) {
-	for _, sessions := range []int{1, 10} {
-		for _, groupBy := range []int{3, 32} {
-			b.Run(fmt.Sprintf("sessions=%d/groupBy=%d", sessions, groupBy), func(b *testing.B) {
-				benchmarkAddEvents(b, sessions, groupBy)
-			})
+// eventsPerBuffer returns how many of the given (equally sized) events the
+// client puts into one buffer before it sends it, and the buffer's size. It
+// runs the client's own key extraction and buffering on copies.
+func eventsPerBuffer(b *testing.B, client *DataSetClient, events []*add_events.EventBundle) (int, int) {
+	b.Helper()
+	cfg := client.Config
+	var buf *buffer.Buffer
+	for i, bundle := range cloneBatch(events) {
+		meta := NewEventWithMeta(bundle, cfg.BufferSettings.GroupBy, cfg.ServerHostSettings.ServerHost, false)
+		if buf == nil {
+			buf = client.newBufferForEvents(meta.Key, &meta.SessionInfo)
 		}
+		if status, err := buf.AddBundle(meta.EventBundle); err != nil || status != buffer.Added {
+			b.Fatalf("event %d: status %v, error %v", i, status, err)
+		}
+		if buf.ShouldSendSize() {
+			return i + 1, int(buf.BufferLengths())
+		}
+	}
+	b.Fatalf("%d events do not fill a buffer", len(events))
+	return 0, 0
+}
+
+// BenchmarkAddEvents measures the whole client for one buffer: AddEvents with
+// exactly as many events as fill one buffer, the session goroutine building
+// it, and sending it (Payload, gzip, HTTP) to an in-process server that only
+// drains the body. One op ends when the server has received the buffer.
+//
+// Sizing the op to exactly one buffer keeps the result independent of b.N:
+// no partly filled buffer is left over, and nothing is sent after the timer
+// stops. The cost is that AddEvents and the send do not overlap as they would
+// under a continuous load. Sending one buffer per op also means one session.
+//
+// Each op copies its events first, because AddEvents mutates them; the copy
+// is at most about 2% of the time and 8% of the allocations of an op.
+func BenchmarkAddEvents(b *testing.B) {
+	for _, groupBy := range []int{3, 32} {
+		b.Run("groupBy="+strconv.Itoa(groupBy), func(b *testing.B) {
+			benchmarkAddEvents(b, groupBy)
+		})
 	}
 }
 
-func benchmarkAddEvents(b *testing.B, sessions, groupBy int) {
-	batch, keys := benchBatch(b, sessions, groupBy)
+func benchmarkAddEvents(b *testing.B, groupBy int) {
+	// Twice the events a buffer can hold: enough to find the boundary.
+	events, keys := benchEvents(b, 2*int(buffer.LimitBufferSize)/1000, groupBy)
 
 	server := dummyserver.New()
-	ts := httptest.NewServer(server.Handler())
+	received := make(chan struct{}, 1)
+	handler := server.Handler()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler.ServeHTTP(w, r)
+		received <- struct{}{}
+	}))
 	b.Cleanup(ts.Close)
 
 	defaults := buffer_config.NewDefaultDataSetBufferSettings()
 	bufferSettings, err := defaults.WithOptions(
 		buffer_config.WithGroupBy(keys),
+		// Buffers are sent by size only, never by a timer.
 		buffer_config.WithMaxLifetime(time.Hour),
 		buffer_config.WithPurgeOlderThan(3*time.Hour),
 		// Shutdown polls for completion at the retry interval; use the minimum.
@@ -124,26 +154,40 @@ func benchmarkAddEvents(b *testing.B, sessions, groupBy int) {
 		b.Fatal(err)
 	}
 
-	b.ReportAllocs()
-	calls := 0
-	for b.Loop() {
+	perBuffer, bufferBytes := eventsPerBuffer(b, client, events)
+	batch := events[:perBuffer]
+
+	sendOne := func() {
 		if err := client.AddEvents(cloneBatch(batch)); err != nil {
 			b.Fatal(err)
 		}
-		calls++
+		select {
+		case <-received:
+		case <-time.After(30 * time.Second):
+			b.Fatalf("no buffer sent after %d events; eventsPerBuffer is wrong", perBuffer)
+		}
 	}
-	sent := uint64(calls * len(batch))
-	b.ReportMetric(float64(sent)/b.Elapsed().Seconds(), "events/s")
+
+	sendOne() // warm up: connection, first buffer
+	b.SetBytes(int64(bufferBytes))
+	b.ReportAllocs()
+	ops := 0
+	for b.Loop() {
+		sendOne()
+		ops++
+	}
+	b.ReportMetric(float64(ops*perBuffer)/b.Elapsed().Seconds(), "events/s")
 
 	if err := client.Shutdown(); err != nil {
 		b.Fatal(err)
 	}
 	stats := client.statistics
-	if stats.EventsProcessed() != sent || stats.EventsDropped() != 0 || stats.EventsBroken() != 0 {
+	want := uint64((ops + 1) * perBuffer)
+	if stats.EventsProcessed() != want || stats.EventsDropped() != 0 || stats.EventsBroken() != 0 {
 		b.Fatalf("sent %d events, processed %d, dropped %d, broken %d",
-			sent, stats.EventsProcessed(), stats.EventsDropped(), stats.EventsBroken())
+			want, stats.EventsProcessed(), stats.EventsDropped(), stats.EventsBroken())
 	}
-	if f := server.Stats().Failures; f != 0 {
-		b.Fatalf("server saw %d failed requests", f)
+	if st := server.Stats(); st.Failures != 0 || st.Requests != uint64(ops+1) {
+		b.Fatalf("server saw %d requests (%d failed), want %d", st.Requests, st.Failures, ops+1)
 	}
 }
