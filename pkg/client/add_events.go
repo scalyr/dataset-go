@@ -116,9 +116,11 @@ func adjustServerHost(bundle *add_events.EventBundle, serverHost string) {
 
 		// check serverHost attribute, then __origServerHost. Attributes can
 		// hold any type, so a value that is not a string counts as missing.
-		if attrHost, ok := bundle.Event.Attrs[add_events.AttrServerHost].(string); ok {
+		// An empty string counts as missing too, as it does for
+		// Event.ServerHost and in the collector's datasetexporter.
+		if attrHost, ok := bundle.Event.Attrs[add_events.AttrServerHost].(string); ok && attrHost != "" {
 			usedServerHost = attrHost
-		} else if attrOrigHost, okOrig := bundle.Event.Attrs[add_events.AttrOrigServerHost].(string); okOrig {
+		} else if attrOrigHost, okOrig := bundle.Event.Attrs[add_events.AttrOrigServerHost].(string); okOrig && attrOrigHost != "" {
 			usedServerHost = attrOrigHost
 		}
 	}
