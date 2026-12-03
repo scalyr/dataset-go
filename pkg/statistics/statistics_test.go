@@ -363,3 +363,25 @@ func TestNewStatisticsWithoutLoggerOrMeter(t *testing.T) {
 		})
 	}
 }
+
+func TestQueueStatsDoNotWrap(t *testing.T) {
+	tests := []struct {
+		name        string
+		stats       QueueStats
+		waiting     uint64
+		successRate float64
+	}{
+		{"more dropped than processed", QueueStats{enqueued: 3, processed: 1, dropped: 2}, 0, 0},
+		{"more broken than processed", QueueStats{enqueued: 3, processed: 1, broken: 2}, 0, 0},
+		{"failed equals processed", QueueStats{enqueued: 4, processed: 2, dropped: 1, broken: 1}, 0, 0},
+		{"done read ahead of enqueued", QueueStats{enqueued: 5, processed: 6}, 0, 1},
+		{"nothing done", QueueStats{enqueued: 5}, 5, 0},
+		{"all processed", QueueStats{enqueued: 5, processed: 5}, 0, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.waiting, tt.stats.Waiting())
+			assert.Equal(t, tt.successRate, tt.stats.SuccessRate())
+		})
+	}
+}

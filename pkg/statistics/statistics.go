@@ -531,18 +531,27 @@ func (stats QueueStats) Broken() uint64 {
 
 // Waiting is number of items that are waiting for being processed
 // Enqueued - Processed - Dropped - Broken
+// The counters are read one at a time while other goroutines update them, so
+// the sum can briefly exceed enqueued. Report 0 then instead of wrapping.
 func (stats QueueStats) Waiting() uint64 {
-	return stats.enqueued - stats.processed - stats.dropped - stats.broken
+	done := stats.processed + stats.dropped + stats.broken
+	if done >= stats.enqueued {
+		return 0
+	}
+	return stats.enqueued - done
 }
 
 // SuccessRate of items processing
 // (Processed - Dropped - Broken) / Processed
+// Dropped and broken items are not part of processed, so they can outnumber it
+// (for example every buffer dropped during an outage). Report 0 then instead of
+// wrapping.
 func (stats QueueStats) SuccessRate() float64 {
-	if stats.processed > 0 {
-		return float64(stats.processed-stats.dropped-stats.broken) / float64(stats.processed)
-	} else {
+	failed := stats.dropped + stats.broken
+	if stats.processed == 0 || failed >= stats.processed {
 		return 0.0
 	}
+	return float64(stats.processed-failed) / float64(stats.processed)
 }
 
 // ProcessingTime is duration of the processing

@@ -280,7 +280,11 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 		}
 		added, err := buf.AddBundle(bundle.EventBundle)
 		if err != nil {
+			// AddBundle rolls the bundle back on an error, so it is never sent:
+			// count it, or Enqueued never matches Processed+Dropped+Broken.
 			client.Logger.Warn("Cannot add bundle", zap.Error(err))
+			client.statistics.EventsDroppedAdd(1)
+			return buf
 		}
 
 		if buf.ShouldSendSize() || added == buffer.TooMuch && buf.HasEvents() {
