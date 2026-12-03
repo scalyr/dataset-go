@@ -32,7 +32,7 @@ import (
 )
 
 func TestNewClient(t *testing.T) {
-	t.Setenv("SCALYR_SERVER", "test")
+	t.Setenv("SCALYR_SERVER", "https://test")
 	t.Setenv("SCALYR_WRITELOG_TOKEN", "writelog")
 	t.Setenv("SCALYR_READLOG_TOKEN", "readlog")
 	t.Setenv("SCALYR_WRITECONFIG_TOKEN", "writeconfig")
