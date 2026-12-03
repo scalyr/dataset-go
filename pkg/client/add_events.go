@@ -150,7 +150,13 @@ func (client *DataSetClient) AddEvents(bundles []*add_events.EventBundle) error 
 	// then, figure out which keys are part of the batch
 	// store there information about the host
 	bundlesWithMeta := make(map[string][]EventWithMeta)
+	invalid := 0
 	for _, bundle := range bundles {
+		// a bundle without an Event cannot be sent
+		if bundle == nil || bundle.Event == nil {
+			invalid++
+			continue
+		}
 		bWM := NewEventWithMeta(bundle, client.Config.BufferSettings.GroupBy, client.serverHost, client.Config.Debug)
 
 		session := fmt.Sprintf("%s-%s", client.Id, bWM.Key)
@@ -160,6 +166,14 @@ func (client *DataSetClient) AddEvents(bundles []*add_events.EventBundle) error 
 		} else {
 			bundlesWithMeta[session] = append(list, bWM)
 		}
+	}
+
+	if invalid > 0 {
+		// count them as enqueued and dropped, so Enqueued stays equal to
+		// Processed + Dropped + Broken once everything is handled
+		client.statistics.EventsEnqueuedAdd(uint64(invalid))
+		client.statistics.EventsDroppedAdd(uint64(invalid))
+		client.Logger.Warn("Dropping bundles without an event", zap.Int("count", invalid))
 	}
 
 	// update time when the first batch was received
