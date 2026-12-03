@@ -1374,6 +1374,52 @@ func TestAddEventsServerHostLogic(t *testing.T) {
 				},
 			},
 		},
+		// a serverHost attribute that is not a string counts as missing
+		{
+			name: "non-string serverHost attribute falls back to config host",
+			events: []tEvent{
+				{attrs: tAttr{key: ev1Value, add_events.AttrServerHost: 42}},
+			},
+			expCalls: [][]tBundle{{
+				{attrs: tAttr{key: ev1Value}, info: tInfo{add_events.AttrServerHost: configServerHost}},
+			}},
+		},
+		{
+			name: "non-string serverHost attribute falls back to __origServerHost",
+			events: []tEvent{
+				{attrs: tAttr{
+					key:                           ev1Value,
+					add_events.AttrServerHost:     map[string]interface{}{"a": "b"},
+					add_events.AttrOrigServerHost: ev1ServerHost,
+				}},
+			},
+			expCalls: [][]tBundle{{
+				{attrs: tAttr{key: ev1Value}, info: tInfo{add_events.AttrServerHost: ev1ServerHost}},
+			}},
+		},
+		// an empty serverHost attribute counts as missing
+		{
+			name: "empty serverHost attribute falls back to __origServerHost",
+			events: []tEvent{
+				{attrs: tAttr{
+					key:                           ev1Value,
+					add_events.AttrServerHost:     "",
+					add_events.AttrOrigServerHost: ev1ServerHost,
+				}},
+			},
+			expCalls: [][]tBundle{{
+				{attrs: tAttr{key: ev1Value}, info: tInfo{add_events.AttrServerHost: ev1ServerHost}},
+			}},
+		},
+		{
+			name: "empty serverHost and __origServerHost attributes fall back to config host",
+			events: []tEvent{
+				{attrs: tAttr{key: ev1Value, add_events.AttrServerHost: "", add_events.AttrOrigServerHost: ""}},
+			},
+			expCalls: [][]tBundle{{
+				{attrs: tAttr{key: ev1Value}, info: tInfo{add_events.AttrServerHost: configServerHost}},
+			}},
+		},
 	}
 
 	extractBundles := func(req add_events.AddEventsRequest) []tBundle {
