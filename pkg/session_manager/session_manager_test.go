@@ -18,11 +18,14 @@ package session_manager
 
 import (
 	"fmt"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
 
@@ -138,4 +141,159 @@ func TestMaxSessionsZeroMeansNoLimit(t *testing.T) {
 		manager.Pub(key, "v")
 	}
 	assert.ElementsMatch(t, []string{"a-v", "b-v", "c-v"}, []string{<-seen, <-seen, <-seen})
+}
+
+// Close ends every session, so their callbacks return, and stops the manager.
+// Nothing called after Close may block, and every value is either delivered or
+// reported as dropped, exactly once.
+func TestCloseEndsSessionsAndRejectsLaterPubs(t *testing.T) {
+	var (
+		mu        sync.Mutex
+		ended     []string
+		delivered []string
+		dropped   []string
+	)
+	callback := func(key string, ch <-chan interface{}) {
+		for msg := range ch {
+			mu.Lock()
+			delivered = append(delivered, fmt.Sprintf("%s-%s", key, msg))
+			mu.Unlock()
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		ended = append(ended, key)
+	}
+	manager := New(zap.NewNop(), callback, WithOnClosed(func(key string, value interface{}) {
+		mu.Lock()
+		defer mu.Unlock()
+		dropped = append(dropped, fmt.Sprintf("%s-%s", key, value))
+	}))
+	manager.Pub("aaa", "val-1")
+	manager.Pub("bbb", "val-1")
+
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		manager.Close()
+		manager.Wait()
+		// after Close, none of these may block
+		manager.Sub("ccc")
+		manager.Pub("ccc", "val-2")
+		manager.Unsub("aaa")
+		manager.Close()
+	}()
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the session manager blocked after Close")
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.ElementsMatch(t, []string{"aaa", "bbb"}, ended)
+	// a value the manager was still handing over when Close came is dropped
+	assert.ElementsMatch(t, []string{"aaa-val-1", "bbb-val-1", "ccc-val-2"}, append(delivered, dropped...))
+	assert.Contains(t, dropped, "ccc-val-2")
+}
+
+// Without WithOnClosed, a Pub after Close is discarded without blocking.
+func TestPubAfterCloseWithoutCallback(t *testing.T) {
+	manager := New(zap.NewNop(), func(string, <-chan interface{}) {})
+	manager.Close()
+	manager.Wait()
+
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		manager.Pub("aaa", "val-1")
+	}()
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Pub blocked after Close")
+	}
+}
+
+// The manager can be blocked handing a value to a session that is busy, for
+// example waiting for a slow request to finish. Close must not wait for it:
+// the value is reported as not delivered.
+func TestCloseDoesNotWaitForBusySession(t *testing.T) {
+	received := make(chan struct{})
+	release := make(chan struct{})
+	callback := func(_ string, ch <-chan interface{}) {
+		<-ch
+		close(received)
+		<-release
+		for range ch {
+		}
+	}
+	dropped := make(chan string, 1)
+	manager := New(zap.NewNop(), callback, WithOnClosed(func(key string, value interface{}) {
+		dropped <- fmt.Sprintf("%s-%s", key, value)
+	}))
+	manager.Pub("aaa", "val-1")
+	<-received
+	// the manager takes this Pub and then blocks, as the session is busy
+	manager.Pub("aaa", "val-2")
+
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		manager.Close()
+	}()
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Close waited for a busy session")
+	}
+	assert.Equal(t, "aaa-val-2", <-dropped)
+
+	close(release)
+	manager.Wait()
+}
+
+// Callers race with Close from every direction: none may block for good, and
+// every value must be delivered or reported as dropped, exactly once.
+func TestPubRacingCloseNeverBlocksAndCountsEveryValue(t *testing.T) {
+	for round := 0; round < 50; round++ {
+		var delivered, dropped atomic.Int64
+		callback := func(_ string, ch <-chan interface{}) {
+			for range ch {
+				delivered.Add(1)
+			}
+		}
+		manager := New(zap.NewNop(), callback, WithOnClosed(func(string, interface{}) { dropped.Add(1) }))
+
+		const callers, perCaller = 8, 200
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for c := 0; c < callers; c++ {
+			wg.Add(1)
+			go func(c int) {
+				defer wg.Done()
+				<-start
+				key := fmt.Sprintf("key-%d", c%3)
+				for i := 0; i < perCaller; i++ {
+					manager.Sub(key)
+					manager.Pub(key, i)
+				}
+			}(c)
+		}
+		close(start)
+		runtime.Gosched()
+		manager.Close()
+
+		finished := make(chan struct{})
+		go func() {
+			wg.Wait()
+			manager.Wait()
+			close(finished)
+		}()
+		select {
+		case <-finished:
+		case <-time.After(30 * time.Second):
+			t.Fatalf("round %d: a caller or a callback is blocked after Close", round)
+		}
+		require.Equal(t, int64(callers*perCaller), delivered.Load()+dropped.Load(), "round %d", round)
+	}
 }

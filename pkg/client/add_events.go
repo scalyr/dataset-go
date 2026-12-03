@@ -348,6 +348,9 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 		case msg, ok := <-eventsChannel:
 			// client.Logger.Debug("Processing message for key", zap.String("key", key))
 			if !ok {
+				// closed by the session manager's Close. Shutdown may have
+				// closed eventsProcessingDone too, and select picks either.
+				publish(key, buf)
 				return
 			}
 			event, ok := msg.(EventWithMeta)
@@ -546,6 +549,16 @@ func (client *DataSetClient) Shutdown() error {
 		time.Sleep(backoffDelay)
 		retryNum++
 	}
+
+	// End the sessions, so their goroutines return. Once none of them can
+	// publish another buffer, close bufferChannel, so mainLoop returns after
+	// sending what is left. Do not wait for that here: a retried request can
+	// take longer than the shutdown timeout allows.
+	client.sessionManager.Close()
+	go func() {
+		client.sessionManager.Wait()
+		close(client.bufferChannel)
+	}()
 
 	// construct error messages
 	if client.isProcessingEvents() {
