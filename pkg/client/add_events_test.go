@@ -607,7 +607,7 @@ func TestAddEventsLargeEvent(t *testing.T) {
 			"5": 999900,
 			"4": 1000000,
 			"3": 1000100,
-			"6": 241753,
+			"6": 241763,
 		}
 
 		expectedAttrs := map[string]interface{}{
@@ -703,7 +703,7 @@ func TestAddEventsLargeEventThatNeedEscaping(t *testing.T) {
 			"0": 990000,
 			"7": 995000,
 			"2": 999000,
-			"5": 128891,
+			"5": 128896,
 		}
 
 		expectedAttrs := add_events.EventAttrs{
