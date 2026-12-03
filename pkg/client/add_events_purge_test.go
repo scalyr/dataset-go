@@ -17,6 +17,7 @@
 package client
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -27,6 +28,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"go.uber.org/zap"
 
 	"github.com/scalyr/dataset-go/pkg/api/add_events"
 	"github.com/scalyr/dataset-go/pkg/buffer_config"
@@ -116,4 +118,36 @@ func TestPurgeRacingPubDoesNotDeadlock(t *testing.T) {
 	assert.ElementsMatch(t, []string{"before purge", "during purge", "after purge"}, rec.messages)
 	assert.Equal(t, uint64(3), client.statistics.EventsProcessed())
 	assert.Equal(t, uint64(0), client.statistics.EventsDropped())
+}
+
+// An idle session is purged one PurgeOlderThan after its last event, not two.
+// The MaxLifetime ticker sends the last buffer and starts a new empty one, so
+// the age of the buffer is not the time since the last event.
+func TestIdleSessionIsPurgedAfterPurgeOlderThan(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		payload, err := json.Marshal(map[string]interface{}{"status": "success", "bytesCharged": 42})
+		assert.NoError(t, err)
+		_, err = w.Write(payload)
+		assert.NoError(t, err)
+	}))
+	defer server.Close()
+
+	const purge = 400 * time.Millisecond
+	cfg := newDataSetConfig(server.URL, *newBufferSettings(
+		buffer_config.WithMaxSize(1000),
+		buffer_config.WithMaxLifetime(20*time.Millisecond),
+		buffer_config.WithPurgeOlderThan(purge),
+	), *newDataSetServerHostSettings())
+	client, err := NewClient(cfg, &http.Client{}, zap.NewNop(), nil, nil)
+	require.NoError(t, err)
+
+	start := time.Now()
+	require.NoError(t, client.AddEvents([]*add_events.EventBundle{{
+		Event: &add_events.Event{Thread: "5", Sev: 3, Ts: "1", Attrs: map[string]interface{}{"message": "m"}},
+	}}))
+	require.Eventually(t, func() bool { return client.statistics.SessionsClosed() == 1 }, 10*purge, 5*time.Millisecond)
+	elapsed := time.Since(start)
+	require.NoError(t, client.Shutdown())
+
+	assert.Less(t, elapsed, purge*3/2, "the session was purged %s after its last event", elapsed)
 }

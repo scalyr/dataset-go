@@ -49,6 +49,10 @@ const (
 	oversizedBundleDroppedMsg   = "Bundle does not fit into an empty buffer, dropping it"
 )
 
+// errCannotCreatePayload marks a buffer whose payload cannot be built. That
+// fails the same way on every attempt and says nothing about the server.
+var errCannotCreatePayload = errors.New("cannot create payload")
+
 /*
 Wrapper around: https://app.scalyr.com/help/api#addEvents
 */
@@ -375,7 +379,10 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 			if buf == nil {
 				continue
 			}
-			if buf.ShouldPurgeAge(purgeTime) {
+			// Every event resets tickerPurge, so a tick means no event for
+			// purgeTime. The age of buf does not: the MaxLifetime ticker
+			// replaces buf with an empty one after the last event.
+			if buf.CountEvents() == 0 {
 				client.Logger.Info("Purging key", zap.String("key", key))
 				if client.beforePurgeHook != nil {
 					client.beforePurgeHook(key)
@@ -646,7 +653,7 @@ func (client *DataSetClient) sendAddEventsBuffer(buf *buffer.Buffer) (*add_event
 	payload, err := buf.Payload()
 	if err != nil {
 		client.Logger.Warn("Cannot create payload", buf.ZapStats(zap.Error(err))...)
-		return nil, 0, fmt.Errorf("cannot create payload: %w", err)
+		return nil, 0, fmt.Errorf("%w: %w", errCannotCreatePayload, err)
 	}
 	client.Logger.Debug(
 		"Created payload",
