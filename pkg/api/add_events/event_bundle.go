@@ -21,6 +21,9 @@ package add_events
 // Thread - Optional. Lets you create a readable name for each thread in Event.
 // Log - Optional. Lets you set constant metadata, whose value does not change in multiple events in the request.
 // see also AddEventsRequest which represent full AddEvent DataSet event wrapper structure
+//
+// Once passed to DataSetClient.AddEvents, a bundle and everything it points to
+// belong to the client and must not be modified or reused by the caller.
 type EventBundle struct {
 	Event  *Event
 	Thread *Thread

@@ -137,6 +137,13 @@ func adjustServerHost(bundle *add_events.EventBundle, serverHost string) {
 
 // AddEvents enqueues given events for processing (sending to Dataset).
 // It returns an error if the batch was not accepted (e.g. exporter in error state and retrying handle previous batches or client is being shutdown).
+//
+// The client takes ownership of the bundles: it modifies them and reads them
+// from other goroutines after AddEvents returns. The caller must not modify or
+// reuse a bundle, its Event, Thread or Log, or any map or slice they hold,
+// after the call. Doing so is a data race, and concurrent map access makes the
+// Go runtime terminate the process, which cannot be recovered. Build new
+// values for every call instead.
 func (client *DataSetClient) AddEvents(bundles []*add_events.EventBundle) error {
 	client.statistics.AddEventsEnteredAdd(1)
 	defer func() { client.statistics.AddEventsExitedAdd(1) }()
