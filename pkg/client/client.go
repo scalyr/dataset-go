@@ -38,8 +38,6 @@ import (
 
 	"github.com/cenkalti/backoff/v4"
 
-	_ "net/http/pprof"
-
 	"github.com/scalyr/dataset-go/pkg/api/add_events"
 	"github.com/scalyr/dataset-go/pkg/buffer"
 	"github.com/scalyr/dataset-go/pkg/config"

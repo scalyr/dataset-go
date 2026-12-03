@@ -23,6 +23,7 @@ import (
 	"math/rand"
 	"net/http"
 	"net/http/httptest"
+	_ "net/http/pprof"
 	"os"
 	"runtime"
 	"strings"
