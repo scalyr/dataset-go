@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"go.uber.org/zap"
 )
 
@@ -79,6 +80,17 @@ func TestPubAfterUnsubReopensSession(t *testing.T) {
 	manager.Pub("aaa", "val-1")
 	manager.Pub("never-subscribed", "val-2")
 
-	got := []string{<-seen, <-seen}
+	// A bounded wait, so a dropped Pub fails with a message instead of
+	// hanging until the go test timeout.
+	recv := func() string {
+		select {
+		case s := <-seen:
+			return s
+		case <-time.After(5 * time.Second):
+			require.FailNow(t, "a Pub after Unsub was not delivered: the session was not reopened")
+			return ""
+		}
+	}
+	got := []string{recv(), recv()}
 	assert.ElementsMatch(t, []string{"aaa-val-1", "never-subscribed-val-2"}, got)
 }
