@@ -64,12 +64,7 @@ func TestAddBundleTrimsEventsWithEscapedAttributes(t *testing.T) {
 
 			status, err := buf.AddBundle(bundle)
 			require.NoError(t, err)
-			// the event is trimmed until it fits, or reported as too large;
-			// it must never recurse
-			if status == TooMuch {
-				assert.Equal(t, int32(0), buf.CountEvents())
-				return
-			}
+			// every input is trimmed once and added, not recursed on or dropped
 			require.Equal(t, Added, status)
 			assert.Equal(t, int32(1), buf.CountEvents())
 
