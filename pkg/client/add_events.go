@@ -190,8 +190,11 @@ func (client *DataSetClient) AddEvents(bundles []*add_events.EventBundle) error 
 		// in real life the purge time should be in minutes.
 		client.sessionManager.Sub(key)
 		for _, bundle := range list {
-			client.sessionManager.Pub(key, bundle)
+			// count it before Pub: the event can be processed or dropped
+			// before Pub returns, and Enqueued must never be lower than
+			// Processed + Dropped + Broken
 			client.statistics.EventsEnqueuedAdd(1)
+			client.sessionManager.Pub(key, bundle)
 		}
 	}
 

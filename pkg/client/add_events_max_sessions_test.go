@@ -20,7 +20,9 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -89,4 +91,138 @@ func TestAddEventsDefaultMaxSessions(t *testing.T) {
 	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
 	require.NoError(t, err)
 	assert.Equal(t, buffer_config.DefaultMaxSessions, client.Config.BufferSettings.EffectiveMaxSessions())
+}
+
+const tooManySessionsMsg = "Too many sessions, dropping events for new sessions"
+
+func countTooManySessionsWarnings(t *testing.T, logs *logRecorder) int {
+	n := 0
+	for _, e := range logs.entries(t) {
+		if e["msg"] == tooManySessionsMsg {
+			n++
+		}
+	}
+	return n
+}
+
+// The warning is rate limited by sessionClock, not by the wall clock. The test
+// hands the clock a value for each rejection, so it controls time without
+// sleeping, and the manager goroutine waits for each value.
+func TestSessionRejectedWarningIsRateLimitedByClock(t *testing.T) {
+	rec := &oversizedRecorder{}
+	server := httptest.NewServer(rec.handler(t))
+	defer server.Close()
+
+	logs := &logRecorder{}
+	cfg := newDataSetConfig(server.URL, *newBufferSettings(
+		buffer_config.WithMaxSessions(1),
+	), *newDataSetServerHostSettings())
+	client, err := NewClient(cfg, &http.Client{}, logs.logger(), nil, nil)
+	require.NoError(t, err)
+	ticks := make(chan time.Duration)
+	client.sessionClock = func() time.Duration { return <-ticks }
+
+	require.NoError(t, client.AddEvents([]*add_events.EventBundle{bundleForHost("open", "open")}))
+
+	steps := []struct {
+		at       time.Duration
+		warnings int
+	}{
+		// the first rejection warns, even at the very start of the clock
+		{0, 1},
+		{time.Second, 1},
+		{time.Minute - time.Nanosecond, 1},
+		// exactly one minute after the last warning warns again
+		{time.Minute, 2},
+		{time.Minute + 30*time.Second, 2},
+		{3 * time.Minute, 3},
+	}
+	for i, step := range steps {
+		host := fmt.Sprintf("rejected-%d", i)
+		require.NoError(t, client.AddEvents([]*add_events.EventBundle{bundleForHost(host, host)}))
+		ticks <- step.at
+		// the next Pub is handled only after the callback returned
+		require.NoError(t, client.AddEvents([]*add_events.EventBundle{bundleForHost("open", "sync")}))
+		assert.Equal(t, step.warnings, countTooManySessionsWarnings(t, logs), "at %v", step.at)
+	}
+	require.NoError(t, client.Shutdown())
+	assert.Equal(t, uint64(len(steps)), client.statistics.EventsDropped())
+}
+
+// The default clock is monotonic and starts at the client's creation, so the
+// first rejection warns and a wall-clock step back cannot delay a warning.
+func TestSessionClockIsMonotonicSinceCreation(t *testing.T) {
+	cfg := newDataSetConfig("https://example.com", *newBufferSettings(), *newDataSetServerHostSettings())
+	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
+	require.NoError(t, err)
+	first := client.sessionClock()
+	second := client.sessionClock()
+	assert.GreaterOrEqual(t, first, time.Duration(0))
+	assert.GreaterOrEqual(t, second, first)
+	assert.Less(t, first, time.Minute)
+	assert.Equal(t, -int64(time.Minute), client.sessionRejectedWarnAt.Load())
+}
+
+// A rejected event is dropped on the manager goroutine, possibly before Pub
+// returns, so AddEvents must count it as enqueued before calling Pub. The
+// clock is read right after the drop is counted, so it checks the invariant
+// at that moment.
+func TestSessionRejectedEventIsEnqueuedBeforeDropped(t *testing.T) {
+	rec := &oversizedRecorder{}
+	server := httptest.NewServer(rec.handler(t))
+	defer server.Close()
+
+	cfg := newDataSetConfig(server.URL, *newBufferSettings(
+		buffer_config.WithMaxSessions(1),
+	), *newDataSetServerHostSettings())
+	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
+	require.NoError(t, err)
+	var violations atomic.Int64
+	client.sessionClock = func() time.Duration {
+		s := client.statistics
+		if s.EventsEnqueued() < s.EventsProcessed()+s.EventsDropped()+s.EventsBroken() {
+			violations.Add(1)
+		}
+		return 0
+	}
+
+	require.NoError(t, client.AddEvents([]*add_events.EventBundle{bundleForHost("open", "open")}))
+	const rejected = 200
+	for i := 0; i < rejected; i++ {
+		host := fmt.Sprintf("rejected-%d", i)
+		require.NoError(t, client.AddEvents([]*add_events.EventBundle{bundleForHost(host, host)}))
+	}
+	require.NoError(t, client.Shutdown())
+
+	assert.Equal(t, int64(0), violations.Load())
+	assert.Equal(t, uint64(rejected), client.statistics.EventsDropped())
+	assert.Equal(t, uint64(rejected+1), client.statistics.EventsEnqueued())
+	assert.Equal(t, uint64(1), client.statistics.EventsProcessed())
+}
+
+// Once an idle session is purged, its slot is free for a new session.
+func TestAddEventsPurgedSessionFreesSlot(t *testing.T) {
+	rec := &oversizedRecorder{}
+	server := httptest.NewServer(rec.handler(t))
+	defer server.Close()
+
+	cfg := newDataSetConfig(server.URL, *newBufferSettings(
+		buffer_config.WithMaxSessions(1),
+		buffer_config.WithMaxLifetime(10*time.Millisecond),
+		buffer_config.WithPurgeOlderThan(50*time.Millisecond),
+	), *newDataSetServerHostSettings())
+	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
+	require.NoError(t, err)
+
+	require.NoError(t, client.AddEvents([]*add_events.EventBundle{bundleForHost("a", "a")}))
+	require.NoError(t, client.AddEvents([]*add_events.EventBundle{bundleForHost("b", "b-rejected")}))
+	require.Eventually(t, func() bool { return client.statistics.SessionsClosed() == 1 }, 10*time.Second, 5*time.Millisecond)
+	require.NoError(t, client.AddEvents([]*add_events.EventBundle{bundleForHost("b", "b-accepted")}))
+	require.NoError(t, client.Shutdown())
+
+	rec.mu.Lock()
+	defer rec.mu.Unlock()
+	assert.ElementsMatch(t, []string{"a", "b-accepted"}, rec.messages)
+	assert.Equal(t, uint64(1), client.statistics.EventsDropped())
+	assert.Equal(t, uint64(2), client.statistics.SessionsOpened())
 }
