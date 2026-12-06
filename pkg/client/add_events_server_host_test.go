@@ -86,19 +86,52 @@ func TestNewEventWithMetaIgnoresNonStringServerHostAttributes(t *testing.T) {
 	}
 }
 
-// An empty string is still a string: it is used as is, with no fallback.
-func TestNewEventWithMetaKeepsEmptyServerHostAttribute(t *testing.T) {
-	for name, attrs := range map[string]map[string]interface{}{
-		"serverHost":                    {add_events.AttrServerHost: ""},
-		"serverHost and origServerHost": {add_events.AttrServerHost: "", add_events.AttrOrigServerHost: "orig"},
-		"origServerHost":                {add_events.AttrOrigServerHost: ""},
+// An empty string counts as missing, as an empty Event.ServerHost does: the
+// event falls back to the next source instead of going out with no host.
+func TestNewEventWithMetaTreatsEmptyServerHostAttributeAsMissing(t *testing.T) {
+	for name, tc := range map[string]struct {
+		serverHost string
+		attrs      map[string]interface{}
+		expected   string
+	}{
+		"serverHost": {
+			attrs:    map[string]interface{}{add_events.AttrServerHost: ""},
+			expected: "default",
+		},
+		"serverHost and origServerHost": {
+			attrs:    map[string]interface{}{add_events.AttrServerHost: "", add_events.AttrOrigServerHost: "orig"},
+			expected: "orig",
+		},
+		"origServerHost": {
+			attrs:    map[string]interface{}{add_events.AttrOrigServerHost: ""},
+			expected: "default",
+		},
+		"serverHost and empty origServerHost": {
+			attrs:    map[string]interface{}{add_events.AttrServerHost: "attr", add_events.AttrOrigServerHost: ""},
+			expected: "attr",
+		},
+		"both empty": {
+			attrs:    map[string]interface{}{add_events.AttrServerHost: "", add_events.AttrOrigServerHost: ""},
+			expected: "default",
+		},
+		"whitespace is a host": {
+			attrs:    map[string]interface{}{add_events.AttrServerHost: " "},
+			expected: " ",
+		},
+		"empty Event.ServerHost and empty attributes": {
+			serverHost: "",
+			attrs:      map[string]interface{}{add_events.AttrServerHost: "", add_events.AttrOrigServerHost: ""},
+			expected:   "default",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			bundle := &add_events.EventBundle{Event: &add_events.Event{Attrs: attrs}}
+			bundle := &add_events.EventBundle{Event: &add_events.Event{ServerHost: tc.serverHost, Attrs: tc.attrs}}
 
 			eWM := NewEventWithMeta(bundle, []string{add_events.AttrServerHost}, "default", false)
 
-			assert.Equal(t, "", eWM.SessionInfo[add_events.AttrServerHost])
+			assert.Equal(t, tc.expected, eWM.SessionInfo[add_events.AttrServerHost])
+			assert.NotContains(t, bundle.Event.Attrs, add_events.AttrServerHost)
+			assert.NotContains(t, bundle.Event.Attrs, add_events.AttrOrigServerHost)
 		})
 	}
 }

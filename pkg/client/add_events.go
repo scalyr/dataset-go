@@ -117,9 +117,11 @@ func adjustServerHost(bundle *add_events.EventBundle, serverHost string) {
 
 		// check serverHost attribute, then __origServerHost. Attributes can
 		// hold any type, so a value that is not a string counts as missing.
-		if attrHost, ok := bundle.Event.Attrs[add_events.AttrServerHost].(string); ok {
+		// An empty string counts as missing too, as it does for
+		// Event.ServerHost and in the collector's datasetexporter.
+		if attrHost, ok := bundle.Event.Attrs[add_events.AttrServerHost].(string); ok && attrHost != "" {
 			usedServerHost = attrHost
-		} else if attrOrigHost, okOrig := bundle.Event.Attrs[add_events.AttrOrigServerHost].(string); okOrig {
+		} else if attrOrigHost, okOrig := bundle.Event.Attrs[add_events.AttrOrigServerHost].(string); okOrig && attrOrigHost != "" {
 			usedServerHost = attrOrigHost
 		}
 	}
@@ -189,8 +191,11 @@ func (client *DataSetClient) AddEvents(bundles []*add_events.EventBundle) error 
 		// in real life the purge time should be in minutes.
 		client.sessionManager.Sub(key)
 		for _, bundle := range list {
-			client.sessionManager.Pub(key, bundle)
+			// count it before Pub: the event can be processed or dropped
+			// before Pub returns, and Enqueued must never be lower than
+			// Processed + Dropped + Broken
 			client.statistics.EventsEnqueuedAdd(1)
+			client.sessionManager.Pub(key, bundle)
 		}
 	}
 
@@ -259,7 +264,9 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 			}
 			// buf is empty here, so the bundle can never be sent: its Thread or
 			// Log alone exceeds LimitBufferSize (they are not trimmed), or its
-			// event is still too large after trimming.
+			// event is still too large after trimming. If even the event
+			// without attributes does not fit, AddBundle returns an error
+			// instead, and the bundle does not reach this branch.
 			if added == buffer.TooMuch {
 				client.Logger.Error(oversizedBundleDroppedMsg, append(buf.ZapStats(), zap.String("key", key))...)
 				client.statistics.EventsDroppedAdd(1)
