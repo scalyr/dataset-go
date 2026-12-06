@@ -543,17 +543,38 @@ func (client *DataSetClient) getRetryAfter(response *http.Response, def time.Dur
 		return time.Now().Add(def), false
 	}
 
+	// The value comes from the server or anything on the path to it, and
+	// AddEvents rejects every batch until then. Keep it between now and
+	// RetryMaxElapsedTime, after which the buffer would be dropped anyway.
+	now := time.Now()
+	maxWait := client.Config.BufferSettings.RetryMaxElapsedTime
+	clamp := func(t time.Time) time.Time {
+		if t.Before(now) {
+			return now
+		}
+		if t.After(now.Add(maxWait)) {
+			return now.Add(maxWait)
+		}
+		return t
+	}
+
 	// it is specified in seconds?
-	afterS, errS := strconv.Atoi(after)
+	afterS, errS := strconv.ParseInt(after, 10, 64)
 	if errS == nil {
-		// it's integer => so lets convert it
-		return time.Now().Add(time.Duration(afterS) * time.Second), true
+		// compare in seconds, so that a huge value cannot overflow Duration
+		if afterS <= 0 {
+			return now, true
+		}
+		if afterS > int64(maxWait/time.Second) {
+			return now.Add(maxWait), true
+		}
+		return clamp(now.Add(time.Duration(afterS) * time.Second)), true
 	}
 
 	// https://developer.mozilla.org/en-US/docs/Web/HTTP/Headers/Date
 	afterT, errT := time.Parse(time.RFC1123, after)
 	if errT == nil {
-		return afterT, true
+		return clamp(afterT), true
 	}
 
 	client.Logger.Warn(
