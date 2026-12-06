@@ -100,6 +100,14 @@ type DataSetClient struct {
 	bufferSendingSema chan struct{}
 	bufferChannel     chan *buffer.Buffer
 
+	// sessionRejectedWarnAt is when the last "too many sessions" warning was
+	// logged, as nanoseconds of sessionClock
+	sessionRejectedWarnAt atomic.Int64
+	// sessionClock returns the time since the client was created. It reads
+	// the monotonic clock, so a wall-clock step back cannot silence the
+	// warning. Tests replace it.
+	sessionClock func() time.Duration
+
 	// beforePurgeHook, when set by a test, runs on the session goroutine just
 	// before it unsubscribes an idle session.
 	beforePurgeHook func(key string)
@@ -193,9 +201,15 @@ func NewClient(
 		bufferChannel:     make(chan *buffer.Buffer),
 	}
 
+	createdAt := time.Now()
+	dataClient.sessionClock = func() time.Duration { return time.Since(createdAt) }
+	// the first rejection always warns
+	dataClient.sessionRejectedWarnAt.Store(-int64(time.Minute))
+
 	dataClient.sessionManager = session_manager.New(
 		logger,
 		dataClient.processEvents,
+		session_manager.WithMaxSessions(cfg.BufferSettings.EffectiveMaxSessions(), dataClient.onSessionRejected),
 	)
 
 	// run statistics sweeper
@@ -654,4 +668,21 @@ func (client *DataSetClient) isLastRetryableErrorTimedOut() bool {
 
 func (client *DataSetClient) ServerHost() string {
 	return client.serverHost
+}
+
+// onSessionRejected runs on the session manager's goroutine for an event that
+// would open a session above MaxSessions. It drops the event and warns at most
+// once a minute, because the senders choose how many sessions there are.
+func (client *DataSetClient) onSessionRejected(_ string, _ interface{}) {
+	client.statistics.EventsDroppedAdd(1)
+	now := int64(client.sessionClock())
+	last := client.sessionRejectedWarnAt.Load()
+	if now-last < int64(time.Minute) || !client.sessionRejectedWarnAt.CompareAndSwap(last, now) {
+		return
+	}
+	client.Logger.Warn(
+		"Too many sessions, dropping events for new sessions",
+		// the key is left out: it is built from sender-controlled values
+		zap.Int("maxSessions", client.Config.BufferSettings.EffectiveMaxSessions()),
+	)
 }

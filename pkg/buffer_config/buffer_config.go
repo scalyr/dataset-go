@@ -39,6 +39,11 @@ const (
 	MinimalPurgeToLifetimeRatio = 3
 	MinimalMaxParallelOutgoing  = 1
 	MaximalMaxParallelOutgoing  = 1000
+	// DefaultMaxSessions matches the addEvents API, which accepts at most 50K
+	// sessions per five minutes per account. Every distinct value of the
+	// GroupBy attributes (serverHost and logfile included) opens a session,
+	// with its own goroutine and buffer, and the senders control those values.
+	DefaultMaxSessions = 50_000
 )
 
 type DataSetBufferSettings struct {
@@ -56,6 +61,10 @@ type DataSetBufferSettings struct {
 	RetryShutdownTimeout time.Duration
 	// MaxParallelOutgoing maximum number of parallel outgoing requests to the server
 	MaxParallelOutgoing int
+	// MaxSessions is the maximum number of sessions open at the same time.
+	// Events that would open another session are dropped. 0 means
+	// DefaultMaxSessions.
+	MaxSessions int
 }
 
 func NewDefaultDataSetBufferSettings() DataSetBufferSettings {
@@ -71,6 +80,7 @@ func NewDefaultDataSetBufferSettings() DataSetBufferSettings {
 		RetryMultiplier:          backoff.DefaultMultiplier,
 		RetryShutdownTimeout:     30 * time.Second,
 		MaxParallelOutgoing:      100,
+		MaxSessions:              DefaultMaxSessions,
 	}
 }
 
@@ -86,6 +96,13 @@ func WithMaxLifetime(maxLifetime time.Duration) DataSetBufferSettingsOption {
 func WithPurgeOlderThan(purgeOlderThan time.Duration) DataSetBufferSettingsOption {
 	return func(c *DataSetBufferSettings) error {
 		c.PurgeOlderThan = purgeOlderThan
+		return nil
+	}
+}
+
+func WithMaxSessions(maxSessions int) DataSetBufferSettingsOption {
+	return func(c *DataSetBufferSettings) error {
+		c.MaxSessions = maxSessions
 		return nil
 	}
 }
@@ -175,7 +192,7 @@ func (cfg *DataSetBufferSettings) WithOptions(opts ...DataSetBufferSettingsOptio
 
 func (cfg *DataSetBufferSettings) String() string {
 	return fmt.Sprintf(
-		"MaxLifetime: %s, PurgeOlderThan: %s, MaxSize: %d, GroupBy: %s, RetryRandomizationFactor: %f, RetryMultiplier: %f, RetryInitialInterval: %s, RetryMaxInterval: %s, RetryMaxElapsedTime: %s, RetryShutdownTimeout: %s, MaxParallelOutgoing: %d",
+		"MaxLifetime: %s, PurgeOlderThan: %s, MaxSize: %d, GroupBy: %s, RetryRandomizationFactor: %f, RetryMultiplier: %f, RetryInitialInterval: %s, RetryMaxInterval: %s, RetryMaxElapsedTime: %s, RetryShutdownTimeout: %s, MaxParallelOutgoing: %d, MaxSessions: %d",
 		cfg.MaxLifetime,
 		cfg.PurgeOlderThan,
 		cfg.MaxSize,
@@ -187,10 +204,23 @@ func (cfg *DataSetBufferSettings) String() string {
 		cfg.RetryMaxElapsedTime,
 		cfg.RetryShutdownTimeout,
 		cfg.MaxParallelOutgoing,
+		cfg.MaxSessions,
 	)
 }
 
+// EffectiveMaxSessions returns MaxSessions, or DefaultMaxSessions when it is 0.
+func (cfg *DataSetBufferSettings) EffectiveMaxSessions() int {
+	if cfg.MaxSessions == 0 {
+		return DefaultMaxSessions
+	}
+	return cfg.MaxSessions
+}
+
 func (cfg *DataSetBufferSettings) Validate() error {
+	if cfg.MaxSessions < 0 {
+		return fmt.Errorf("MaxSessions has value %d which is negative", cfg.MaxSessions)
+	}
+
 	if MinimalPurgeToLifetimeRatio*cfg.MaxLifetime > cfg.PurgeOlderThan {
 		return fmt.Errorf(
 			"MaxLifetime %s has to be at least %d times smaller than PurgeOlderThan %s",
