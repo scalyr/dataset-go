@@ -96,6 +96,10 @@ type DataSetClient struct {
 
 	eventsProcessingDone  chan struct{}
 	buffersProcessingDone chan struct{}
+	// shutdownDone is closed when the first Shutdown call has finished, and
+	// shutdownErr then holds its result
+	shutdownDone chan struct{}
+	shutdownErr  error
 
 	bufferSendingSema chan struct{}
 	bufferChannel     chan *buffer.Buffer
@@ -196,6 +200,7 @@ func NewClient(
 
 		eventsProcessingDone:  make(chan struct{}),
 		buffersProcessingDone: make(chan struct{}),
+		shutdownDone:          make(chan struct{}),
 
 		bufferSendingSema: make(chan struct{}, cfg.BufferSettings.MaxParallelOutgoing),
 		bufferChannel:     make(chan *buffer.Buffer),

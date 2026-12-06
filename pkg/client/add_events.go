@@ -43,6 +43,7 @@ const (
 	errMsgUnableToSentRequest   = "unable to send request"
 	errMsgUnableToReadResponse  = "unable to read response"
 	errMsgUnableToParseResponse = "unable to parse response"
+	errMsgAlreadyShutDown       = "client is already shut down"
 	oversizedBundleDroppedMsg   = "Bundle does not fit into an empty buffer, dropping it"
 )
 
@@ -382,13 +383,31 @@ func (client *DataSetClient) isProcessingAddEvents() bool {
 // - tries (till 50% of shutdownMaxTimeout) to finish processing of all the incoming events
 // - tries (till 80% of shutdownMaxTimeout) to process (add into buffers) all the events,
 // - tries (till 100% of shutdownMaxTimeout) to send processed events (buffers) into DataSet
+//
+// It is safe to call Shutdown more than once, also concurrently. Only the first
+// call shuts down. Every other call logs a warning, waits until the first call
+// has finished and returns the same error.
 func (client *DataSetClient) Shutdown() error {
+	// mark as finished to prevent processing of further events. Only the
+	// first call shuts down, as the steps close channels. A later call must
+	// not return before the first one has finished: its caller may exit the
+	// process and lose the buffers that are still being sent.
+	if !client.finished.CompareAndSwap(false, true) {
+		client.Logger.Warn(errMsgAlreadyShutDown)
+		<-client.shutdownDone
+		return client.shutdownErr
+	}
+	// shutdownErr is written before shutdownDone is closed and read only
+	// after it is closed, so it needs no lock
+	client.shutdownErr = client.shutdown()
+	close(client.shutdownDone)
+	return client.shutdownErr
+}
+
+func (client *DataSetClient) shutdown() error {
 	client.Logger.Info("Shutting down - BEGIN")
 	// start measuring processing time
 	processingStart := time.Now()
-
-	// mark as finished to prevent processing of further events
-	client.finished.Store(true)
 
 	// log statistics when finish was called
 	client.logStatistics()
