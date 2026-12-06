@@ -25,6 +25,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -99,7 +100,7 @@ func extractKeyAndUpdateInfo(bundle *add_events.EventBundle, groupBy []string, k
 		val, ok := bundle.Event.Attrs[k]
 		key += k + ":"
 		if ok {
-			key += fmt.Sprintf("%s", val)
+			key += sessionKeyValue(val)
 
 			// move to session info and remove from attributes
 			info[k] = val
@@ -111,6 +112,37 @@ func extractKeyAndUpdateInfo(bundle *add_events.EventBundle, groupBy []string, k
 	// use md5 to shorten the key
 	hash := md5.Sum([]byte(key))
 	return hex.EncodeToString(hash[:])
+}
+
+// sessionKeyValue encodes a groupBy value for the session key. Strings, by far
+// the common case, are used as they are, as before. Other values used to go
+// through fmt, which recurses forever on a cyclic map or slice. They are now
+// encoded as JSON, which detects cycles, behind a marker so that they cannot
+// collide with a string that looks the same: the string "42" and the number 42
+// have different session info, so they need different sessions. A string that
+// itself starts with the marker gets an extra "S" after it. No other encoding
+// starts with marker+"S", so the encoding stays unambiguous, and every other
+// string keeps the key it had.
+func sessionKeyValue(val interface{}) string {
+	const marker = "___JSON___"
+	switch v := val.(type) {
+	case string:
+		if strings.HasPrefix(v, marker) {
+			return marker + "S" + v
+		}
+		return v
+	case bool:
+		return marker + strconv.FormatBool(v)
+	case int:
+		return marker + strconv.Itoa(v)
+	case int64:
+		return marker + strconv.FormatInt(v, 10)
+	}
+	ser, err := json.Marshal(val)
+	if err != nil {
+		return marker + "UNENCODABLE"
+	}
+	return marker + string(ser)
 }
 
 func adjustServerHost(bundle *add_events.EventBundle, serverHost string) {
