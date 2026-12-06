@@ -87,7 +87,10 @@ type DataSetClient struct {
 	retryAfterMu   sync.RWMutex
 	// indicates that client has been shut down and no further processing is possible
 	finished atomic.Bool
-	Logger   *zap.Logger
+	// sessionsClosed is set by Shutdown just before it closes the session
+	// manager, after which Pub drops events, see AddEvents
+	sessionsClosed atomic.Bool
+	Logger         *zap.Logger
 
 	firstReceivedAt atomic.Int64
 	// timestamp of last event so far processed by client
@@ -736,7 +739,8 @@ func (client *DataSetClient) onSessionRejected(_ string, _ interface{}) {
 
 // onSessionManagerClosed is called for an event published after Shutdown
 // closed the session manager, by an AddEvents that passed the finished check
-// just before. The event is dropped and counted.
+// just before, or one the manager was still handing to a busy session. The
+// event is dropped and counted; AddEvents reports it, see sessionsClosed.
 func (client *DataSetClient) onSessionManagerClosed(_ string, _ interface{}) {
 	client.statistics.EventsDroppedAdd(1)
 }
