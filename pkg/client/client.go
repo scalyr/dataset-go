@@ -357,6 +357,12 @@ func (client *DataSetClient) sendBufferWithRetryPolicy(buf *buffer.Buffer) bool 
 		if errors.Is(err, errCannotCreatePayload) {
 			// retrying cannot help, and it must not put the client into the
 			// error state, which would reject every AddEvents (C5)
+			if retryNum > 0 {
+				// an earlier attempt of this buffer may have started the
+				// error state; nothing is retried any more, so end it as
+				// the backoff.Stop drop below does
+				client.setLastErrorTimestamp(time.Time{})
+			}
 			client.onBufferDrop(buf, HttpErrorCannotProcess, err)
 			return false
 		}
