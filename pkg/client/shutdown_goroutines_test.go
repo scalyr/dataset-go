@@ -29,6 +29,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/scalyr/dataset-go/pkg/api/add_events"
+	"github.com/scalyr/dataset-go/pkg/buffer"
+	"github.com/scalyr/dataset-go/pkg/buffer_config"
 )
 
 // goroutinesOf returns the stacks of the goroutines whose stack shows one of
@@ -142,4 +144,65 @@ func TestSessionPublishesBufferWhenChannelCloses(t *testing.T) {
 		t.Fatal("the session did not return after its channel was closed")
 	}
 	assert.Equal(t, uint64(1), client.statistics.EventsProcessed())
+}
+
+// An AddEvents still publishing when Shutdown closes the session manager loses
+// events. It must return an error, so the collector does not treat the batch as
+// sent, and the statistics must still add up.
+func TestAddEventsRacingShutdownReportsDrops(t *testing.T) {
+	received := make(chan struct{}, 100)
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		received <- struct{}{}
+		<-release
+		_, _ = w.Write([]byte(`{"status":"success"}`))
+	}))
+	defer server.Close()
+	defer close(release)
+
+	cfg := newDataSetConfig(server.URL, *newBufferSettings(
+		buffer_config.WithRetryShutdownTimeout(buffer_config.MinimalRetryShutdownTimeout),
+	), *newDataSetServerHostSettings())
+	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
+	require.NoError(t, err)
+
+	// two events fill a buffer, so the session publishes while AddEvents runs
+	big := strings.Repeat("x", buffer.ShouldSentBufferSize/2+1)
+	bundles := make([]*add_events.EventBundle, 0, 8)
+	for i := 0; i < 8; i++ {
+		bundles = append(bundles, bundleForHost("host-1", fmt.Sprintf("m-%d-%s", i, big)))
+	}
+	addErr := make(chan error, 1)
+	go func() { addErr <- client.AddEvents(bundles) }()
+	<-received // AddEvents is past the finished check, and mainLoop is stuck
+	_ = client.Shutdown()
+	err = <-addErr
+
+	stats := client.statistics
+	require.Greater(t, stats.EventsDropped(), uint64(0))
+	assert.ErrorContains(t, err, "shut down while adding events")
+	assert.Equal(t, uint64(len(bundles)), stats.EventsEnqueued())
+	assert.Equal(t, stats.EventsEnqueued(), stats.EventsProcessed()+stats.EventsDropped()+stats.EventsBroken())
+}
+
+// An AddEvents that finished before Shutdown started reports no error, even
+// though Shutdown later closes the session manager.
+func TestAddEventsBeforeShutdownReturnsNil(t *testing.T) {
+	rec := &oversizedRecorder{}
+	server := httptest.NewServer(rec.handler(t))
+	defer server.Close()
+
+	cfg := newDataSetConfig(server.URL, *newBufferSettings(), *newDataSetServerHostSettings())
+	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, client.AddEvents([]*add_events.EventBundle{bundleForHost("host-1", "host-1")}))
+	require.NoError(t, client.Shutdown())
+	assert.True(t, client.sessionsClosed.Load())
+	assert.Equal(t, uint64(0), client.statistics.EventsDropped())
+	assert.Equal(t, uint64(1), client.statistics.EventsProcessed())
+	// a call after Shutdown is rejected by the finished check, before it
+	// publishes anything
+	err = client.AddEvents([]*add_events.EventBundle{bundleForHost("host-1", "late")})
+	assert.ErrorContains(t, err, "client has finished")
+	assert.Equal(t, uint64(1), client.statistics.EventsEnqueued())
 }

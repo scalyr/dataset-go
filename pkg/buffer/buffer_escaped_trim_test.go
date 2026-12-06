@@ -64,12 +64,7 @@ func TestAddBundleTrimsEventsWithEscapedAttributes(t *testing.T) {
 
 			status, err := buf.AddBundle(bundle)
 			require.NoError(t, err)
-			// the event is trimmed until it fits, or reported as too large;
-			// it must never recurse
-			if status == TooMuch {
-				assert.Equal(t, int32(0), buf.CountEvents())
-				return
-			}
+			// every input is trimmed once and added, not recursed on or dropped
 			require.Equal(t, Added, status)
 			assert.Equal(t, int32(1), buf.CountEvents())
 
@@ -109,4 +104,40 @@ func TestAddBundleOnFullBufferWithEscapedAttributesIsStable(t *testing.T) {
 		assert.Equal(t, TooMuch, status)
 	}
 	assert.Equal(t, int32(1), buf.CountEvents())
+}
+
+// The trimmed event keeps the log of the original event: it reaches the
+// payload with the original log id, and the log itself is in the payload.
+func TestAddBundleTrimmedEventKeepsItsLog(t *testing.T) {
+	buf := createEmptyBuffer()
+	require.NotNil(t, buf)
+	status, err := buf.AddBundle(&add_events.EventBundle{
+		Log: &add_events.Log{Id: "L1", Attrs: map[string]interface{}{"file": "f"}},
+		Event: &add_events.Event{
+			Sev: 3, Ts: "12345", Log: "L1",
+			Attrs: map[string]interface{}{"message": strings.Repeat("<", 1_200_000)},
+		},
+	})
+	require.NoError(t, err)
+	require.Equal(t, Added, status)
+
+	payload, err := buf.Payload()
+	require.NoError(t, err)
+	var req struct {
+		Events []struct {
+			Ts    string                 `json:"ts"`
+			Log   string                 `json:"log"`
+			Attrs map[string]interface{} `json:"attrs"`
+		} `json:"events"`
+		Logs []struct {
+			Id string `json:"id"`
+		} `json:"logs"`
+	}
+	require.NoError(t, json.Unmarshal(payload, &req))
+	require.Len(t, req.Events, 1)
+	assert.Equal(t, "12345", req.Events[0].Ts)
+	assert.Equal(t, "L1", req.Events[0].Log)
+	assert.Less(t, len(req.Events[0].Attrs["message"].(string)), 1_200_000, "the event was trimmed")
+	require.Len(t, req.Logs, 1)
+	assert.Equal(t, "L1", req.Logs[0].Id)
 }

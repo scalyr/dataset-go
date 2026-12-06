@@ -56,6 +56,8 @@ func TestFitsInBufferDoesNotWrap(t *testing.T) {
 		{"4 GiB + 5, wraps to 5", 0, 1<<32 + 5, false},
 		{"full buffer", LimitBufferSize - 1, 1, false},
 		{"used beyond MaxInt32", 1<<32 + 5, 1, false},
+		{"used and data, total just below the limit", LimitBufferSize - 12, 10, true},
+		{"used and data, total at the limit", LimitBufferSize - 11, 10, false},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -74,8 +76,46 @@ func TestHugeSessionInfoLengthRejectsEvents(t *testing.T) {
 	status, err := buf.AddBundle(&add_events.EventBundle{Event: &add_events.Event{
 		Thread: "T", Sev: 3, Ts: "0", Attrs: map[string]interface{}{"message": "m"},
 	}})
-	// there is no room even for a trimmed event, which is reported as an error
-	assert.Error(t, err)
-	assert.NotEqual(t, Added, status)
+	// There is no room even for a trimmed event. addEvent reports TooMuch with
+	// an error, and AddBundle turns every error into Skipped. Pin the exact
+	// status so that a change to how this case is reported shows up here.
+	require.Error(t, err)
+	assert.Equal(t, Skipped, status)
 	assert.Equal(t, int32(0), buf.CountEvents())
+}
+
+// A huge session info must also stop a new thread or log from being added, and
+// leave nothing of the bundle behind.
+func TestHugeSessionInfoRejectsThreadAndLog(t *testing.T) {
+	event := &add_events.Event{Thread: "t", Log: "l", Sev: 3, Ts: "0", Attrs: map[string]interface{}{"message": "m"}}
+	cases := []struct {
+		name   string
+		bundle *add_events.EventBundle
+	}{
+		{"thread and log", &add_events.EventBundle{
+			Thread: &add_events.Thread{Id: "t", Name: "T"},
+			Log:    &add_events.Log{Id: "l", Attrs: map[string]interface{}{"a": "b"}},
+			Event:  event,
+		}},
+		{"log only", &add_events.EventBundle{
+			Log:   &add_events.Log{Id: "l", Attrs: map[string]interface{}{"a": "b"}},
+			Event: event,
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			buf := createEmptyBuffer()
+			require.NotNil(t, buf)
+			buf.lenSessionInfo = asInt(t, 1<<32+5)
+
+			status, err := buf.AddBundle(tc.bundle)
+			require.NoError(t, err)
+			assert.Equal(t, TooMuch, status)
+			assert.Empty(t, buf.threads)
+			assert.Empty(t, buf.logs)
+			assert.Equal(t, int32(0), buf.lenThreads)
+			assert.Equal(t, int32(0), buf.lenLogs)
+			assert.Equal(t, int32(0), buf.CountEvents())
+		})
+	}
 }

@@ -486,8 +486,15 @@ func (stats AddEventsStats) Exited() uint64 {
 	return stats.exited
 }
 
+// Waiting is the number of AddEvents calls that have entered and not exited yet.
+// Export reads entered before exited, so a call that enters and exits between
+// the two reads makes exited larger than entered. Report 0 then instead of
+// wrapping.
 func (stats AddEventsStats) Waiting() uint64 {
-	return stats.Entered() - stats.Exited()
+	if stats.exited >= stats.entered {
+		return 0
+	}
+	return stats.entered - stats.exited
 }
 
 // ProcessingTime is duration of the processing

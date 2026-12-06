@@ -158,9 +158,12 @@ func (manager *SessionManager) Close() {
 	<-manager.done
 }
 
-// Wait returns once every callback started by the manager has returned. Call
-// it only after Close, as no callback can start after that.
+// Wait returns once Close has stopped the manager and every callback it
+// started has returned. Called before Close, it blocks until then.
 func (manager *SessionManager) Wait() {
+	// no callback can start once done is closed, so callbacks.Wait never
+	// runs concurrently with callbacks.Add, as sync.WaitGroup requires
+	<-manager.done
 	manager.callbacks.Wait()
 }
 
@@ -171,10 +174,15 @@ func (manager *SessionManager) Wait() {
 // the closing channel: a select locks both channels, and the callers would all
 // contend on the second one. A caller that has passed the check is counted in
 // inflight, and the manager serves it before it stops (see processClose), so
-// the send cannot block for good. The counter goes up before the check: if the
-// check saw that Close had not started, the manager reads the counter only
-// after that, and sees the caller.
+// the send cannot block for good. The counter goes up before the second check:
+// if that check saw that Close had not started, the manager reads the counter
+// only after that, and sees the caller. The first check keeps callers that
+// arrive after Close away from the counter; without it, callers publishing in
+// a loop keep it above zero and processClose never returns.
 func (manager *SessionManager) send(cmd command) bool {
+	if manager.isClosing() {
+		return false
+	}
 	manager.inflight.Add(1)
 	if manager.isClosing() {
 		manager.inflight.Add(-1)
