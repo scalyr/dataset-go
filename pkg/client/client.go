@@ -53,6 +53,12 @@ const (
 	HttpErrorCannotProcess = 601
 )
 
+// defaultHTTPTimeout is the timeout of the HTTP client NewClient creates when
+// it is given none. It matches the client the collector exporter passes.
+// Without a timeout a server that never answers blocks the session's only
+// sender forever.
+const defaultHTTPTimeout = 60 * time.Second
+
 // isOkStatus returns true if status code is 200, false otherwise.
 func isOkStatus(status uint32) bool {
 	return status == http.StatusOK
@@ -79,7 +85,10 @@ type DataSetClient struct {
 	retryAfterMu   sync.RWMutex
 	// indicates that client has been shut down and no further processing is possible
 	finished atomic.Bool
-	Logger   *zap.Logger
+	// sessionsClosed is set by Shutdown just before it closes the session
+	// manager, after which Pub drops events, see AddEvents
+	sessionsClosed atomic.Bool
+	Logger         *zap.Logger
 
 	firstReceivedAt atomic.Int64
 	// timestamp of last event so far processed by client
@@ -95,19 +104,37 @@ type DataSetClient struct {
 
 	eventsProcessingDone  chan struct{}
 	buffersProcessingDone chan struct{}
+	// shutdownDone is closed when the first Shutdown call has finished, and
+	// shutdownErr then holds its result
+	shutdownDone chan struct{}
+	shutdownErr  error
 
 	bufferSendingSema chan struct{}
 	bufferChannel     chan *buffer.Buffer
 
 	// sessionRejectedWarnAt is when the last "too many sessions" warning was
-	// logged, in Unix nanoseconds
+	// logged, as nanoseconds of sessionClock
 	sessionRejectedWarnAt atomic.Int64
+	// sessionClock returns the time since the client was created. It reads
+	// the monotonic clock, so a wall-clock step back cannot silence the
+	// warning. Tests replace it.
+	sessionClock func() time.Duration
 
 	// beforePurgeHook, when set by a test, runs on the session goroutine just
 	// before it unsubscribes an idle session.
 	beforePurgeHook func(key string)
 }
 
+// NewClient creates a client that sends events to the DataSet addEvents API.
+//
+// cfg is required: a nil cfg returns an error, and so does a cfg that fails
+// Validate. The other arguments are optional:
+//   - a nil client is replaced by an *http.Client with a 60 s timeout;
+//   - a nil logger means no logs;
+//   - a nil userAgentSuffix adds nothing to the User-Agent;
+//   - a nil meterConfig, or one with no meter, means no metrics.
+//
+// Call Shutdown when the client is no longer needed.
 func NewClient(
 	cfg *config.DataSetConfig,
 	client *http.Client,
@@ -119,8 +146,7 @@ func NewClient(
 		return nil, errors.New(errMsgNilConfig)
 	}
 	if client == nil {
-		// it was accepted before and only failed on the first send
-		client = &http.Client{}
+		client = &http.Client{Timeout: defaultHTTPTimeout}
 	}
 	if logger == nil {
 		logger = zap.NewNop()
@@ -202,10 +228,16 @@ func NewClient(
 
 		eventsProcessingDone:  make(chan struct{}),
 		buffersProcessingDone: make(chan struct{}),
+		shutdownDone:          make(chan struct{}),
 
 		bufferSendingSema: make(chan struct{}, cfg.BufferSettings.MaxParallelOutgoing),
 		bufferChannel:     make(chan *buffer.Buffer),
 	}
+
+	createdAt := time.Now()
+	dataClient.sessionClock = func() time.Duration { return time.Since(createdAt) }
+	// the first rejection always warns
+	dataClient.sessionRejectedWarnAt.Store(-int64(time.Minute))
 
 	dataClient.sessionManager = session_manager.New(
 		logger,
@@ -272,10 +304,18 @@ func (client *DataSetClient) initBuffer(buff *buffer.Buffer, info *add_events.Se
 	// only reason why Initialise may fail is because SessionInfo cannot be
 	// serialised into JSON. We do not care, so we can set it to nil and continue
 	if err != nil {
-		client.Logger.Error("Cannot initialize buffer, using it without session info", zap.Error(err))
+		client.Logger.Error(
+			"Cannot initialize buffer, using it without session info",
+			zap.String("session", buff.Session),
+			zap.Error(err),
+		)
 		// a nil SessionInfo is not serialised, so this cannot fail today
 		if err = buff.SetSessionInfo(nil); err != nil {
-			client.Logger.Error("Cannot clear session info of buffer", zap.Error(err))
+			client.Logger.Error(
+				"Cannot clear session info of buffer",
+				zap.String("session", buff.Session),
+				zap.Error(err),
+			)
 		}
 	}
 }
@@ -315,6 +355,12 @@ func (client *DataSetClient) sendBufferWithRetryPolicy(buf *buffer.Buffer) bool 
 		if errors.Is(err, errCannotCreatePayload) {
 			// retrying cannot help, and it must not put the client into the
 			// error state, which would reject every AddEvents (C5)
+			if retryNum > 0 {
+				// an earlier attempt of this buffer may have started the
+				// error state; nothing is retried any more, so end it as
+				// the backoff.Stop drop below does
+				client.setLastErrorTimestamp(time.Time{})
+			}
 			client.onBufferDrop(buf, HttpErrorCannotProcess, err)
 			return false
 		}
@@ -692,7 +738,7 @@ func (client *DataSetClient) ServerHost() string {
 // once a minute, because the senders choose how many sessions there are.
 func (client *DataSetClient) onSessionRejected(_ string, _ interface{}) {
 	client.statistics.EventsDroppedAdd(1)
-	now := time.Now().UnixNano()
+	now := int64(client.sessionClock())
 	last := client.sessionRejectedWarnAt.Load()
 	if now-last < int64(time.Minute) || !client.sessionRejectedWarnAt.CompareAndSwap(last, now) {
 		return
@@ -706,7 +752,8 @@ func (client *DataSetClient) onSessionRejected(_ string, _ interface{}) {
 
 // onSessionManagerClosed is called for an event published after Shutdown
 // closed the session manager, by an AddEvents that passed the finished check
-// just before. The event is dropped and counted.
+// just before, or one the manager was still handing to a busy session. The
+// event is dropped and counted; AddEvents reports it, see sessionsClosed.
 func (client *DataSetClient) onSessionManagerClosed(_ string, _ interface{}) {
 	client.statistics.EventsDroppedAdd(1)
 }

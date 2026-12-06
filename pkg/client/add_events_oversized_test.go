@@ -116,6 +116,13 @@ func (l *logRecorder) entries(t *testing.T) []map[string]interface{} {
 	return out
 }
 
+// has reports whether any log entry so far contains msg.
+func (l *logRecorder) has(msg string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Contains(l.buf.String(), msg)
+}
+
 func smallBundle(message string) *add_events.EventBundle {
 	return &add_events.EventBundle{
 		Thread: &add_events.Thread{Id: "T", Name: "thread"},

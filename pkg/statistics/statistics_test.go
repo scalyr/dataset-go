@@ -17,6 +17,7 @@
 package statistics
 
 import (
+	"math"
 	"math/rand"
 	"testing"
 	"time"
@@ -384,4 +385,13 @@ func TestQueueStatsDoNotWrap(t *testing.T) {
 			assert.Equal(t, tt.successRate, tt.stats.SuccessRate())
 		})
 	}
+}
+
+func TestAddEventsStatsWaitingDoesNotWrap(t *testing.T) {
+	assert.Equal(t, uint64(0), AddEventsStats{entered: 1, exited: 2}.Waiting())
+	assert.Equal(t, uint64(0), AddEventsStats{entered: 2, exited: 2}.Waiting())
+	assert.Equal(t, uint64(1), AddEventsStats{entered: 3, exited: 2}.Waiting())
+	assert.Equal(t, uint64(0), AddEventsStats{}.Waiting())
+	assert.Equal(t, uint64(0), AddEventsStats{exited: math.MaxUint64}.Waiting())
+	assert.Equal(t, uint64(math.MaxUint64), AddEventsStats{entered: math.MaxUint64}.Waiting())
 }
