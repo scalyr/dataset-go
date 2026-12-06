@@ -308,3 +308,83 @@ func TestPubRacingCloseNeverBlocksAndCountsEveryValue(t *testing.T) {
 		require.Equal(t, int64(callers*perCaller), delivered.Load()+dropped.Load(), "round %d", round)
 	}
 }
+
+// Callers that keep publishing after Close started must not keep Close from
+// returning.
+func TestCloseReturnsWhileCallersKeepPublishing(t *testing.T) {
+	var dropped atomic.Int64
+	manager := New(zap.NewNop(), func(_ string, ch <-chan interface{}) {
+		for range ch {
+		}
+	}, WithOnClosed(func(string, interface{}) { dropped.Add(1) }))
+	var stop atomic.Bool
+	var wg sync.WaitGroup
+	for c := 0; c < 8; c++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !stop.Load() {
+				manager.Pub("k", 1)
+			}
+		}()
+	}
+	defer func() { stop.Store(true); wg.Wait() }()
+
+	closed := make(chan struct{})
+	go func() { manager.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close did not return while callers keep publishing")
+	}
+	// the publishers are still running, and their values are now reported
+	before := dropped.Load()
+	require.Eventually(t, func() bool { return dropped.Load() > before }, 5*time.Second, time.Millisecond)
+}
+
+// Wait called before Close blocks until Close, and does not race with the
+// callbacks that sessions opened in the meantime start.
+func TestWaitBeforeCloseWaitsForClose(t *testing.T) {
+	ended := make(chan struct{})
+	manager := New(zap.NewNop(), func(_ string, ch <-chan interface{}) {
+		for range ch {
+		}
+		close(ended)
+	})
+	waited := make(chan struct{})
+	go func() { manager.Wait(); close(waited) }()
+	// Pub returns once the manager has received the value, so the session
+	// and its callback have started by now
+	manager.Pub("k", 1)
+	select {
+	case <-waited:
+		t.Fatal("Wait returned before Close")
+	default:
+	}
+	manager.Close()
+	<-waited
+	// Wait returned only after the callback had returned
+	select {
+	case <-ended:
+	default:
+		t.Fatal("Wait returned before the callback returned")
+	}
+}
+
+// Wait is safe to call more than once, and from several goroutines.
+func TestWaitCalledConcurrentlyAndRepeatedly(t *testing.T) {
+	manager := New(zap.NewNop(), func(_ string, ch <-chan interface{}) {
+		for range ch {
+		}
+	})
+	manager.Pub("a", 1)
+	manager.Pub("b", 1)
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() { defer wg.Done(); manager.Wait() }()
+	}
+	manager.Close()
+	wg.Wait()
+	manager.Wait()
+}
