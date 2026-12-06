@@ -76,3 +76,57 @@ func TestAddEventsCountsUnaddableBundleAsDropped(t *testing.T) {
 		})
 	}
 }
+
+// The cases above send the bad bundle first, into an empty buffer. Here it
+// comes after a valid one, or its Thread is added before its Log fails to
+// marshal, so AddBundle has to roll back what it already wrote: the valid
+// event arrives, the bad one is counted once, and no orphan thread is sent.
+func TestAddEventsCountsUnaddableBundleInNonEmptyBuffer(t *testing.T) {
+	cases := map[string][]*add_events.EventBundle{
+		"NaN event after a valid one": {
+			{Event: &add_events.Event{Ts: "1", Attrs: map[string]interface{}{"ok": "yes"}}},
+			{Event: &add_events.Event{Ts: "2", Attrs: map[string]interface{}{"v": math.NaN()}}},
+		},
+		"Inf in Log attrs after a new Thread": {
+			{
+				Event:  &add_events.Event{Ts: "1", Thread: "T1", Log: "L1", Attrs: map[string]interface{}{"x": "y"}},
+				Thread: &add_events.Thread{Id: "T1", Name: "t"},
+				Log:    &add_events.Log{Id: "L1", Attrs: map[string]interface{}{"v": math.Inf(1)}},
+			},
+			{Event: &add_events.Event{Ts: "2", Attrs: map[string]interface{}{"ok": "yes"}}},
+		},
+	}
+	for name, bundles := range cases {
+		t.Run(name, func(t *testing.T) {
+			var events, threads, logs atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				parsed, err := extract(req)
+				if assert.NoError(t, err) {
+					events.Add(int64(len(parsed.Events)))
+					threads.Add(int64(len(parsed.Threads)))
+					logs.Add(int64(len(parsed.Logs)))
+				}
+				_, _ = w.Write([]byte(`{"status":"success","bytesCharged":42}`))
+			}))
+			defer server.Close()
+
+			cfg := newDataSetConfig(server.URL, *newBufferSettings(), *newDataSetServerHostSettings())
+			client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
+			require.NoError(t, err)
+
+			require.NoError(t, client.AddEvents(bundles))
+			// See TestAddEventsCountsUnaddableBundleAsDropped for why the
+			// result of Shutdown is not checked.
+			_ = client.Shutdown()
+
+			s := client.statistics
+			assert.Equal(t, uint64(2), s.EventsEnqueued())
+			assert.Equal(t, uint64(1), s.EventsDropped())
+			assert.Equal(t, uint64(1), s.EventsProcessed())
+			assert.Equal(t, uint64(0), s.EventsBroken())
+			assert.Equal(t, int64(1), events.Load())
+			assert.Equal(t, int64(0), threads.Load())
+			assert.Equal(t, int64(0), logs.Load())
+		})
+	}
+}
