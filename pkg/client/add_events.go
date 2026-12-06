@@ -58,6 +58,13 @@ type EventWithMeta struct {
 	SessionInfo add_events.SessionInfo
 }
 
+// NewEventWithMeta computes the session key of bundle. It modifies the bundle
+// in place: it sets the serverHost attribute (to Event.ServerHost, else the
+// serverHost attribute, else the __origServerHost attribute, else the
+// serverHost argument), removes __origServerHost, and moves the groupBy
+// attributes from bundle.Event.Attrs into the returned SessionInfo. It creates
+// Event.Attrs when it is nil. The result keeps the bundle pointer, and the
+// SessionInfo holds the caller's attribute values, not copies.
 func NewEventWithMeta(
 	bundle *add_events.EventBundle,
 	groupBy []string,
@@ -139,6 +146,27 @@ func adjustServerHost(bundle *add_events.EventBundle, serverHost string) {
 
 // AddEvents enqueues given events for processing (sending to Dataset).
 // It returns an error if the batch was not accepted (e.g. exporter in error state and retrying handle previous batches or client is being shutdown).
+//
+// The client takes ownership of the bundles: it modifies them (see
+// [NewEventWithMeta]) and reads them from other goroutines after AddEvents
+// returns. The caller must not modify or reuse a bundle, its Event, Thread or
+// Log, or any map or slice they hold, after the call. Doing so is a data race,
+// and concurrent map access makes the Go runtime terminate the process, which
+// cannot be recovered. Build new values for every call instead.
+//
+// Each bundle needs its own Event, and each Event its own Attrs map. Do not
+// share them between bundles of one call, between calls or with other
+// goroutines: the groupBy attributes are removed from the map while the
+// bundles are keyed, so a later bundle that shares the map is routed to a
+// different session.
+//
+// Ownership does not end when an event is sent. The values of the groupBy
+// attributes of a session's first bundle become its session info, which is
+// sent with every later request of that session until the session is purged
+// or the client shuts down. A slice or map used as such a value must not be
+// modified for that long.
+//
+// If AddEvents returns an error, it has not touched the bundles.
 func (client *DataSetClient) AddEvents(bundles []*add_events.EventBundle) error {
 	client.statistics.AddEventsEnteredAdd(1)
 	defer func() { client.statistics.AddEventsExitedAdd(1) }()
