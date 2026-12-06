@@ -18,6 +18,7 @@ package buffer
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"strings"
@@ -25,16 +26,11 @@ import (
 	"time"
 
 	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
 
 	"github.com/scalyr/dataset-go/pkg/api/add_events"
 	"github.com/stretchr/testify/assert"
 )
-
-func TestAddStatusString(t *testing.T) {
-	assert.Equal(t, "Added", Added.String())
-	assert.NotEmpty(t, "Skipped", Skipped.String())
-	assert.NotEmpty(t, "TooMuch", TooMuch.String())
-}
 
 func loadJson(name string) string {
 	dat, err := os.ReadFile("../../test/testdata/" + name)
@@ -452,4 +448,29 @@ func TestZapStats(t *testing.T) {
 	assert.Equal(t, zap.Int32("events", 1), stats[4])
 	assert.Equal(t, zap.Int32("bufferLength", 646), stats[5])
 	assert.Equal(t, zap.Float64("bufferRatio", float64(646)/ShouldSentBufferSize), stats[6])
+}
+
+// A value outside the defined ones must not index out of range: String() is
+// called by fmt and zap when a status is logged.
+func TestAddStatusString(t *testing.T) {
+	tests := []struct {
+		status AddStatus
+		want   string
+	}{
+		{Added, "Added"},
+		{Skipped, "Skipped"},
+		{TooMuch, "TooMuch"},
+		{TooMuch + 1, "AddStatus(3)"},
+		{42, "AddStatus(42)"},
+		{math.MaxUint8, "AddStatus(255)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.want, func(t *testing.T) {
+			assert.Equal(t, tt.want, tt.status.String())
+			assert.Equal(t, tt.want, fmt.Sprint(tt.status), "fmt must use String()")
+			enc := zapcore.NewMapObjectEncoder()
+			zap.Stringer("status", tt.status).AddTo(enc)
+			assert.Equal(t, tt.want, enc.Fields["status"], "zap must use String()")
+		})
+	}
 }
