@@ -197,3 +197,34 @@ func TestEscapedPrefixLenCutsOnRuneBoundary(t *testing.T) {
 	assert.Equal(t, 3, escapedPrefixLen(s, 5))
 	assert.Equal(t, 6, escapedPrefixLen(s, 6))
 }
+
+func TestCloneWithoutAttrsKeepsEveryFieldButAttrs(t *testing.T) {
+	event := &Event{
+		Thread: "T1", Sev: 3, Ts: "12345", Log: "L1",
+		Attrs: EventAttrs{"message": "m"}, ServerHost: "host",
+	}
+	clone := event.CloneWithoutAttrs()
+	assert.Equal(t, &Event{Thread: "T1", Sev: 3, Ts: "12345", Log: "L1", Attrs: EventAttrs{}}, clone)
+
+	// the clone gets its own map, so trimming it does not touch the original
+	clone.Attrs["new"] = 1
+	assert.Equal(t, EventAttrs{"message": "m"}, event.Attrs)
+}
+
+func TestCloneWithoutAttrsOfEmptyEvent(t *testing.T) {
+	clone := (&Event{}).CloneWithoutAttrs()
+	assert.Equal(t, &Event{Attrs: EventAttrs{}}, clone)
+	// Attrs has no omitempty: the API expects the field even when empty
+	ser, err := json.Marshal(clone)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"attrs":{}}`, string(ser))
+}
+
+// A trimmed event must refer to the log of the original event, not to a log
+// whose id is its timestamp.
+func TestCloneWithoutAttrsSerialisesTheOriginalLog(t *testing.T) {
+	clone := (&Event{Ts: "12345", Log: "L1"}).CloneWithoutAttrs()
+	ser, err := json.Marshal(clone)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"ts":"12345","log":"L1","attrs":{}}`, string(ser))
+}
