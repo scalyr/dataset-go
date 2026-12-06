@@ -383,14 +383,28 @@ func (client *DataSetClient) isProcessingAddEvents() bool {
 // - tries (till 50% of shutdownMaxTimeout) to finish processing of all the incoming events
 // - tries (till 80% of shutdownMaxTimeout) to process (add into buffers) all the events,
 // - tries (till 100% of shutdownMaxTimeout) to send processed events (buffers) into DataSet
+//
+// It is safe to call Shutdown more than once, also concurrently. Only the first
+// call shuts down. Every other call logs a warning, waits until the first call
+// has finished and returns the same error.
 func (client *DataSetClient) Shutdown() error {
 	// mark as finished to prevent processing of further events. Only the
-	// first call shuts down: the steps below close channels. Later calls are
-	// a no-op, as a component's Shutdown may be called more than once.
+	// first call shuts down, as the steps close channels. A later call must
+	// not return before the first one has finished: its caller may exit the
+	// process and lose the buffers that are still being sent.
 	if !client.finished.CompareAndSwap(false, true) {
 		client.Logger.Warn(errMsgAlreadyShutDown)
-		return nil
+		<-client.shutdownDone
+		return client.shutdownErr
 	}
+	// shutdownErr is written before shutdownDone is closed and read only
+	// after it is closed, so it needs no lock
+	client.shutdownErr = client.shutdown()
+	close(client.shutdownDone)
+	return client.shutdownErr
+}
+
+func (client *DataSetClient) shutdown() error {
 	client.Logger.Info("Shutting down - BEGIN")
 	// start measuring processing time
 	processingStart := time.Now()
