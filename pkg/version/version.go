@@ -17,6 +17,6 @@
 package version
 
 const (
-	Version      = "0.21.13"
+	Version      = "0.21.14"
 	ReleasedDate = "2026-12-06"
 )
