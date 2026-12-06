@@ -55,6 +55,12 @@ const (
 	HttpErrorCannotProcess = 601
 )
 
+// defaultHTTPTimeout is the timeout of the HTTP client NewClient creates when
+// it is given none. It matches the client the collector exporter passes.
+// Without a timeout a server that never answers blocks the session's only
+// sender forever.
+const defaultHTTPTimeout = 60 * time.Second
+
 // isOkStatus returns true if status code is 200, false otherwise.
 func isOkStatus(status uint32) bool {
 	return status == http.StatusOK
@@ -118,6 +124,16 @@ type DataSetClient struct {
 	beforePurgeHook func(key string)
 }
 
+// NewClient creates a client that sends events to the DataSet addEvents API.
+//
+// cfg is required: a nil cfg returns an error, and so does a cfg that fails
+// Validate. The other arguments are optional:
+//   - a nil client is replaced by an *http.Client with a 60 s timeout;
+//   - a nil logger means no logs;
+//   - a nil userAgentSuffix adds nothing to the User-Agent;
+//   - a nil meterConfig, or one with no meter, means no metrics.
+//
+// Call Shutdown when the client is no longer needed.
 func NewClient(
 	cfg *config.DataSetConfig,
 	client *http.Client,
@@ -129,8 +145,7 @@ func NewClient(
 		return nil, errors.New(errMsgNilConfig)
 	}
 	if client == nil {
-		// it was accepted before and only failed on the first send
-		client = &http.Client{}
+		client = &http.Client{Timeout: defaultHTTPTimeout}
 	}
 	if logger == nil {
 		logger = zap.NewNop()
