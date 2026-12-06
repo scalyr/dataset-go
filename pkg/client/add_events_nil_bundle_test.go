@@ -81,3 +81,30 @@ func TestAddEventsSkipsNilBundlesAndEvents(t *testing.T) {
 		})
 	}
 }
+
+// Skipped bundles are reported with one Warn per AddEvents call that carries
+// the number of skipped bundles, never one per bundle and never for a valid batch.
+func TestAddEventsWarnsOncePerBatchForInvalidBundles(t *testing.T) {
+	rec := &oversizedRecorder{}
+	server := httptest.NewServer(rec.handler(t))
+	defer server.Close()
+
+	logs := &logRecorder{}
+	cfg := newDataSetConfig(server.URL, *newBufferSettings(), *newDataSetServerHostSettings())
+	client, err := NewClient(cfg, &http.Client{}, logs.logger(), nil, nil)
+	require.NoError(t, err)
+
+	require.NoError(t, client.AddEvents([]*add_events.EventBundle{smallBundle("valid")}))
+	require.NoError(t, client.AddEvents([]*add_events.EventBundle{nil, {}, smallBundle("first"), nil}))
+	require.NoError(t, client.Shutdown())
+
+	var warns []map[string]interface{}
+	for _, e := range logs.entries(t) {
+		if e["msg"] == "Dropping bundles without an event" {
+			warns = append(warns, e)
+		}
+	}
+	require.Len(t, warns, 1)
+	assert.Equal(t, "warn", warns[0]["level"])
+	assert.EqualValues(t, 3, warns[0]["count"])
+}

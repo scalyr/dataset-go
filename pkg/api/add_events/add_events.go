@@ -54,7 +54,7 @@ func (event *Event) CloneWithoutAttrs() *Event {
 		Thread: event.Thread,
 		Sev:    event.Sev,
 		Ts:     event.Ts,
-		Log:    event.Ts,
+		Log:    event.Log,
 		Attrs:  make(EventAttrs),
 	}
 }
