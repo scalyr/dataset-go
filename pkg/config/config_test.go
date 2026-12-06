@@ -201,6 +201,11 @@ func TestDataSetConfigValidationEndpointURL(t *testing.T) {
 		"no host":        {endpoint: "https://"},
 		"unparsable":     {endpoint: "https://app.scalyr.com:port"},
 		"control char":   {endpoint: "https://app.scalyr.com\n"},
+		"path prefix":    {endpoint: "https://proxy.example.com/dataset", valid: true},
+		"query":          {endpoint: "https://app.scalyr.com?x=1"},
+		"empty query":    {endpoint: "https://app.scalyr.com?"},
+		"fragment":       {endpoint: "https://app.scalyr.com#a"},
+		"port, no host":  {endpoint: "https://:443"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

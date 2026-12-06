@@ -19,7 +19,6 @@ package config
 import (
 	"fmt"
 	"net/url"
-	"strings"
 
 	"github.com/scalyr/dataset-go/pkg/server_host_config"
 
@@ -168,8 +167,14 @@ func (cfg *DataSetConfig) Validate() error {
 	if err != nil {
 		return fmt.Errorf("endpoint is not a valid URL: %w", err)
 	}
-	if scheme := strings.ToLower(u.Scheme); (scheme != "http" && scheme != "https") || u.Host == "" {
+	// url.Parse lowercases the scheme.
+	if (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" {
 		return fmt.Errorf("endpoint %q must be an http or https URL with a host", cfg.Endpoint)
+	}
+	// NewClient appends "/api/addEvents" to the endpoint string, so a query or
+	// fragment would swallow that path and every request would go to the wrong URL.
+	if u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return fmt.Errorf("endpoint %q must not have a query or a fragment", cfg.Endpoint)
 	}
 	bufferErr := cfg.BufferSettings.Validate()
 	if bufferErr != nil {
