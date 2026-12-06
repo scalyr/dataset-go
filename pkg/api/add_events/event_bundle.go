@@ -22,8 +22,10 @@ package add_events
 // Log - Optional. Lets you set constant metadata, whose value does not change in multiple events in the request.
 // see also AddEventsRequest which represent full AddEvent DataSet event wrapper structure
 //
-// Once passed to DataSetClient.AddEvents, a bundle and everything it points to
-// belong to the client and must not be modified or reused by the caller.
+// Once passed to [github.com/scalyr/dataset-go/pkg/client.DataSetClient.AddEvents],
+// a bundle and everything it points to belong to the client and must not be
+// modified or reused by the caller. Bundles must not share an Event or its
+// Attrs map. See AddEvents for how long the client keeps them.
 type EventBundle struct {
 	Event  *Event
 	Thread *Thread

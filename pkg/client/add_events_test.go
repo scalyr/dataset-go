@@ -607,7 +607,7 @@ func TestAddEventsLargeEvent(t *testing.T) {
 			"5": 999900,
 			"4": 1000000,
 			"3": 1000100,
-			"6": 241753,
+			"6": 241763,
 		}
 
 		expectedAttrs := map[string]interface{}{
@@ -703,7 +703,7 @@ func TestAddEventsLargeEventThatNeedEscaping(t *testing.T) {
 			"0": 990000,
 			"7": 995000,
 			"2": 999000,
-			"5": 128891,
+			"5": 128896,
 		}
 
 		expectedAttrs := add_events.EventAttrs{
@@ -1373,6 +1373,52 @@ func TestAddEventsServerHostLogic(t *testing.T) {
 					},
 				},
 			},
+		},
+		// a serverHost attribute that is not a string counts as missing
+		{
+			name: "non-string serverHost attribute falls back to config host",
+			events: []tEvent{
+				{attrs: tAttr{key: ev1Value, add_events.AttrServerHost: 42}},
+			},
+			expCalls: [][]tBundle{{
+				{attrs: tAttr{key: ev1Value}, info: tInfo{add_events.AttrServerHost: configServerHost}},
+			}},
+		},
+		{
+			name: "non-string serverHost attribute falls back to __origServerHost",
+			events: []tEvent{
+				{attrs: tAttr{
+					key:                           ev1Value,
+					add_events.AttrServerHost:     map[string]interface{}{"a": "b"},
+					add_events.AttrOrigServerHost: ev1ServerHost,
+				}},
+			},
+			expCalls: [][]tBundle{{
+				{attrs: tAttr{key: ev1Value}, info: tInfo{add_events.AttrServerHost: ev1ServerHost}},
+			}},
+		},
+		// an empty serverHost attribute counts as missing
+		{
+			name: "empty serverHost attribute falls back to __origServerHost",
+			events: []tEvent{
+				{attrs: tAttr{
+					key:                           ev1Value,
+					add_events.AttrServerHost:     "",
+					add_events.AttrOrigServerHost: ev1ServerHost,
+				}},
+			},
+			expCalls: [][]tBundle{{
+				{attrs: tAttr{key: ev1Value}, info: tInfo{add_events.AttrServerHost: ev1ServerHost}},
+			}},
+		},
+		{
+			name: "empty serverHost and __origServerHost attributes fall back to config host",
+			events: []tEvent{
+				{attrs: tAttr{key: ev1Value, add_events.AttrServerHost: "", add_events.AttrOrigServerHost: ""}},
+			},
+			expCalls: [][]tBundle{{
+				{attrs: tAttr{key: ev1Value}, info: tInfo{add_events.AttrServerHost: configServerHost}},
+			}},
 		},
 	}
 
