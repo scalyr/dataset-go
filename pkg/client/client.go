@@ -300,10 +300,18 @@ func (client *DataSetClient) initBuffer(buff *buffer.Buffer, info *add_events.Se
 	// only reason why Initialise may fail is because SessionInfo cannot be
 	// serialised into JSON. We do not care, so we can set it to nil and continue
 	if err != nil {
-		client.Logger.Error("Cannot initialize buffer, using it without session info", zap.Error(err))
+		client.Logger.Error(
+			"Cannot initialize buffer, using it without session info",
+			zap.String("session", buff.Session),
+			zap.Error(err),
+		)
 		// a nil SessionInfo is not serialised, so this cannot fail today
 		if err = buff.SetSessionInfo(nil); err != nil {
-			client.Logger.Error("Cannot clear session info of buffer", zap.Error(err))
+			client.Logger.Error(
+				"Cannot clear session info of buffer",
+				zap.String("session", buff.Session),
+				zap.Error(err),
+			)
 		}
 	}
 }
