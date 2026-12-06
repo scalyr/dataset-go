@@ -97,13 +97,21 @@ type DataSetClient struct {
 
 	eventsProcessingDone  chan struct{}
 	buffersProcessingDone chan struct{}
+	// shutdownDone is closed when the first Shutdown call has finished, and
+	// shutdownErr then holds its result
+	shutdownDone chan struct{}
+	shutdownErr  error
 
 	bufferSendingSema chan struct{}
 	bufferChannel     chan *buffer.Buffer
 
 	// sessionRejectedWarnAt is when the last "too many sessions" warning was
-	// logged, in Unix nanoseconds
+	// logged, as nanoseconds of sessionClock
 	sessionRejectedWarnAt atomic.Int64
+	// sessionClock returns the time since the client was created. It reads
+	// the monotonic clock, so a wall-clock step back cannot silence the
+	// warning. Tests replace it.
+	sessionClock func() time.Duration
 
 	// beforePurgeHook, when set by a test, runs on the session goroutine just
 	// before it unsubscribes an idle session.
@@ -204,10 +212,16 @@ func NewClient(
 
 		eventsProcessingDone:  make(chan struct{}),
 		buffersProcessingDone: make(chan struct{}),
+		shutdownDone:          make(chan struct{}),
 
 		bufferSendingSema: make(chan struct{}, cfg.BufferSettings.MaxParallelOutgoing),
 		bufferChannel:     make(chan *buffer.Buffer),
 	}
+
+	createdAt := time.Now()
+	dataClient.sessionClock = func() time.Duration { return time.Since(createdAt) }
+	// the first rejection always warns
+	dataClient.sessionRejectedWarnAt.Store(-int64(time.Minute))
 
 	dataClient.sessionManager = session_manager.New(
 		logger,
@@ -678,7 +692,7 @@ func (client *DataSetClient) ServerHost() string {
 // once a minute, because the senders choose how many sessions there are.
 func (client *DataSetClient) onSessionRejected(_ string, _ interface{}) {
 	client.statistics.EventsDroppedAdd(1)
-	now := time.Now().UnixNano()
+	now := int64(client.sessionClock())
 	last := client.sessionRejectedWarnAt.Load()
 	if now-last < int64(time.Minute) || !client.sessionRejectedWarnAt.CompareAndSwap(last, now) {
 		return
