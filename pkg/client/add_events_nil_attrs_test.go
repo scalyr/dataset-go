@@ -42,7 +42,23 @@ func TestNewEventWithMetaWithNilAttrs(t *testing.T) {
 				expected = "default"
 			}
 			assert.Equal(t, add_events.SessionInfo{add_events.AttrServerHost: expected}, eWM.SessionInfo)
+			assert.NotNil(t, bundle.Event.Attrs)
 			assert.Empty(t, bundle.Event.Attrs)
+		})
+	}
+}
+
+// When serverHost is not grouped by (only possible through the exported
+// NewEventWithMeta, NewClient always adds it), the created map keeps the host.
+func TestNewEventWithMetaWithNilAttrsHostNotGrouped(t *testing.T) {
+	for name, groupBy := range map[string][]string{"no groupBy": nil, "other key": {"other"}} {
+		t.Run(name, func(t *testing.T) {
+			bundle := &add_events.EventBundle{Event: &add_events.Event{}}
+
+			eWM := NewEventWithMeta(bundle, groupBy, "default", false)
+
+			assert.Empty(t, eWM.SessionInfo)
+			assert.Equal(t, add_events.EventAttrs{add_events.AttrServerHost: "default"}, bundle.Event.Attrs)
 		})
 	}
 }
@@ -57,6 +73,12 @@ func TestAddEventsWithNilAttrsIsDelivered(t *testing.T) {
 		parsed, err := extract(req)
 		if !assert.NoError(t, err) {
 			return
+		}
+		for _, ev := range parsed.Events {
+			// "attrs" must be an object, not null, and serverHost must have
+			// moved to the session info
+			assert.NotNil(t, ev.Attrs)
+			assert.NotContains(t, ev.Attrs, add_events.AttrServerHost)
 		}
 		mu.Lock()
 		count += len(parsed.Events)

@@ -55,6 +55,12 @@ const (
 	HttpErrorCannotProcess = 601
 )
 
+// defaultHTTPTimeout is the timeout of the HTTP client NewClient creates when
+// it is given none. It matches the client the collector exporter passes.
+// Without a timeout a server that never answers blocks the session's only
+// sender forever.
+const defaultHTTPTimeout = 60 * time.Second
+
 // isOkStatus returns true if status code is 200, false otherwise.
 func isOkStatus(status uint32) bool {
 	return status == http.StatusOK
@@ -97,19 +103,37 @@ type DataSetClient struct {
 
 	eventsProcessingDone  chan struct{}
 	buffersProcessingDone chan struct{}
+	// shutdownDone is closed when the first Shutdown call has finished, and
+	// shutdownErr then holds its result
+	shutdownDone chan struct{}
+	shutdownErr  error
 
 	bufferSendingSema chan struct{}
 	bufferChannel     chan *buffer.Buffer
 
 	// sessionRejectedWarnAt is when the last "too many sessions" warning was
-	// logged, in Unix nanoseconds
+	// logged, as nanoseconds of sessionClock
 	sessionRejectedWarnAt atomic.Int64
+	// sessionClock returns the time since the client was created. It reads
+	// the monotonic clock, so a wall-clock step back cannot silence the
+	// warning. Tests replace it.
+	sessionClock func() time.Duration
 
 	// beforePurgeHook, when set by a test, runs on the session goroutine just
 	// before it unsubscribes an idle session.
 	beforePurgeHook func(key string)
 }
 
+// NewClient creates a client that sends events to the DataSet addEvents API.
+//
+// cfg is required: a nil cfg returns an error, and so does a cfg that fails
+// Validate. The other arguments are optional:
+//   - a nil client is replaced by an *http.Client with a 60 s timeout;
+//   - a nil logger means no logs;
+//   - a nil userAgentSuffix adds nothing to the User-Agent;
+//   - a nil meterConfig, or one with no meter, means no metrics.
+//
+// Call Shutdown when the client is no longer needed.
 func NewClient(
 	cfg *config.DataSetConfig,
 	client *http.Client,
@@ -121,8 +145,7 @@ func NewClient(
 		return nil, errors.New(errMsgNilConfig)
 	}
 	if client == nil {
-		// it was accepted before and only failed on the first send
-		client = &http.Client{}
+		client = &http.Client{Timeout: defaultHTTPTimeout}
 	}
 	if logger == nil {
 		logger = zap.NewNop()
@@ -204,10 +227,16 @@ func NewClient(
 
 		eventsProcessingDone:  make(chan struct{}),
 		buffersProcessingDone: make(chan struct{}),
+		shutdownDone:          make(chan struct{}),
 
 		bufferSendingSema: make(chan struct{}, cfg.BufferSettings.MaxParallelOutgoing),
 		bufferChannel:     make(chan *buffer.Buffer),
 	}
+
+	createdAt := time.Now()
+	dataClient.sessionClock = func() time.Duration { return time.Since(createdAt) }
+	// the first rejection always warns
+	dataClient.sessionRejectedWarnAt.Store(-int64(time.Minute))
 
 	dataClient.sessionManager = session_manager.New(
 		logger,
@@ -678,7 +707,7 @@ func (client *DataSetClient) ServerHost() string {
 // once a minute, because the senders choose how many sessions there are.
 func (client *DataSetClient) onSessionRejected(_ string, _ interface{}) {
 	client.statistics.EventsDroppedAdd(1)
-	now := time.Now().UnixNano()
+	now := int64(client.sessionClock())
 	last := client.sessionRejectedWarnAt.Load()
 	if now-last < int64(time.Minute) || !client.sessionRejectedWarnAt.CompareAndSwap(last, now) {
 		return
