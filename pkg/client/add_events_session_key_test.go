@@ -19,6 +19,7 @@ package client
 import (
 	"crypto/md5"
 	"encoding/hex"
+	"encoding/json"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -100,6 +101,48 @@ func TestSessionKeyForOtherValues(t *testing.T) {
 	// distinct values of one type get distinct keys
 	assert.NotEqual(t, keyOf(t, groupBy, map[string]interface{}{"v": 1}), keyOf(t, groupBy, map[string]interface{}{"v": 2}))
 	assert.NotEqual(t, keyOf(t, groupBy, map[string]interface{}{"v": 1.5}), keyOf(t, groupBy, map[string]interface{}{"v": 2.5}))
+}
+
+// The marker changes the key only at the start of a string. A string that
+// contains it elsewhere, or a near miss of it, keeps the key it had before.
+func TestSessionKeyMarkerInsideStringKeepsLegacyKey(t *testing.T) {
+	for _, s := range []string{"x___JSON___42", "___JSON__", " ___JSON___", "___json___42"} {
+		h := md5.Sum([]byte("v:" + s + "___DELIM___"))
+		assert.Equal(t, hex.EncodeToString(h[:]), keyOf(t, []string{"v"}, map[string]interface{}{"v": s}), s)
+	}
+}
+
+// Events with one session key share a buffer, and the buffer keeps the session
+// info of the event that opened it. So any two values that share a key must
+// serialise their session info to the same bytes (or both fail to serialise,
+// in which case the buffer goes without session info).
+func TestSessionKeySameKeyMeansSameSessionInfo(t *testing.T) {
+	values := []interface{}{
+		"42", 42, int64(42), 42.0, uint8(42), int32(42), "true", true, false, nil, "null", "", 4.2,
+		[]interface{}{1},
+		[]int{1},
+		"[1]",
+		map[string]interface{}{"a": 1},
+		map[string]int{"a": 1},
+		[]byte("ab"), "ab", "YWI=", "___JSON___42", "___JSON___S42", "___JSON___UNENCODABLE",
+		math.Inf(1), math.NaN(),
+	}
+	byKey := map[string][]byte{}
+	for _, v := range values {
+		bundle := &add_events.EventBundle{Event: &add_events.Event{ServerHost: "h", Attrs: map[string]interface{}{"v": v}}}
+		ewm := NewEventWithMeta(bundle, []string{"v"}, "default", false)
+		ser, err := json.Marshal(ewm.SessionInfo)
+		if err != nil {
+			ser = nil
+		}
+		if prev, ok := byKey[ewm.Key]; ok {
+			assert.Equal(t, string(prev), string(ser), "%#v", v)
+		}
+		byKey[ewm.Key] = ser
+	}
+	// the corpus has values of distinct session info, so it must produce
+	// more than one key; a constant key would pass the loop above trivially
+	assert.Greater(t, len(byKey), 10)
 }
 
 // fmt does not detect cycles, so a cyclic map or slice in a groupBy attribute

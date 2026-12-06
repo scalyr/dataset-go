@@ -58,6 +58,8 @@ func TestAddEventsResponseThatIsNotAnObject(t *testing.T) {
 				require.Error(t, res.err)
 				assert.ErrorContains(t, res.err, errMsgUnableToParseResponse)
 				assert.Positive(t, hits.Load())
+				// Recorded as unprocessable, not as the real status or as success.
+				assert.Equal(t, uint32(HttpErrorCannotProcess), res.lastHttpStatus)
 				assert.Equal(t, uint64(1), res.stats.Buffers.Dropped())
 				assert.Equal(t, uint64(0), res.stats.Buffers.Processed())
 			})

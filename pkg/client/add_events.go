@@ -59,6 +59,13 @@ type EventWithMeta struct {
 	SessionInfo add_events.SessionInfo
 }
 
+// NewEventWithMeta computes the session key of bundle. It modifies the bundle
+// in place: it sets the serverHost attribute (to Event.ServerHost, else the
+// serverHost attribute, else the __origServerHost attribute, else the
+// serverHost argument), removes __origServerHost, and moves the groupBy
+// attributes from bundle.Event.Attrs into the returned SessionInfo. It creates
+// Event.Attrs when it is nil. The result keeps the bundle pointer, and the
+// SessionInfo holds the caller's attribute values, not copies.
 func NewEventWithMeta(
 	bundle *add_events.EventBundle,
 	groupBy []string,
@@ -150,9 +157,11 @@ func adjustServerHost(bundle *add_events.EventBundle, serverHost string) {
 
 		// check serverHost attribute, then __origServerHost. Attributes can
 		// hold any type, so a value that is not a string counts as missing.
-		if attrHost, ok := bundle.Event.Attrs[add_events.AttrServerHost].(string); ok {
+		// An empty string counts as missing too, as it does for
+		// Event.ServerHost and in the collector's datasetexporter.
+		if attrHost, ok := bundle.Event.Attrs[add_events.AttrServerHost].(string); ok && attrHost != "" {
 			usedServerHost = attrHost
-		} else if attrOrigHost, okOrig := bundle.Event.Attrs[add_events.AttrOrigServerHost].(string); okOrig {
+		} else if attrOrigHost, okOrig := bundle.Event.Attrs[add_events.AttrOrigServerHost].(string); okOrig && attrOrigHost != "" {
 			usedServerHost = attrOrigHost
 		}
 	}
@@ -170,12 +179,26 @@ func adjustServerHost(bundle *add_events.EventBundle, serverHost string) {
 // AddEvents enqueues given events for processing (sending to Dataset).
 // It returns an error if the batch was not accepted (e.g. exporter in error state and retrying handle previous batches or client is being shutdown).
 //
-// The client takes ownership of the bundles: it modifies them and reads them
-// from other goroutines after AddEvents returns. The caller must not modify or
-// reuse a bundle, its Event, Thread or Log, or any map or slice they hold,
-// after the call. Doing so is a data race, and concurrent map access makes the
-// Go runtime terminate the process, which cannot be recovered. Build new
-// values for every call instead.
+// The client takes ownership of the bundles: it modifies them (see
+// [NewEventWithMeta]) and reads them from other goroutines after AddEvents
+// returns. The caller must not modify or reuse a bundle, its Event, Thread or
+// Log, or any map or slice they hold, after the call. Doing so is a data race,
+// and concurrent map access makes the Go runtime terminate the process, which
+// cannot be recovered. Build new values for every call instead.
+//
+// Each bundle needs its own Event, and each Event its own Attrs map. Do not
+// share them between bundles of one call, between calls or with other
+// goroutines: the groupBy attributes are removed from the map while the
+// bundles are keyed, so a later bundle that shares the map is routed to a
+// different session.
+//
+// Ownership does not end when an event is sent. The values of the groupBy
+// attributes of a session's first bundle become its session info, which is
+// sent with every later request of that session until the session is purged
+// or the client shuts down. A slice or map used as such a value must not be
+// modified for that long.
+//
+// If AddEvents returns an error, it has not touched the bundles.
 func (client *DataSetClient) AddEvents(bundles []*add_events.EventBundle) error {
 	client.statistics.AddEventsEnteredAdd(1)
 	defer func() { client.statistics.AddEventsExitedAdd(1) }()
@@ -229,8 +252,11 @@ func (client *DataSetClient) AddEvents(bundles []*add_events.EventBundle) error 
 		// in real life the purge time should be in minutes.
 		client.sessionManager.Sub(key)
 		for _, bundle := range list {
-			client.sessionManager.Pub(key, bundle)
+			// count it before Pub: the event can be processed or dropped
+			// before Pub returns, and Enqueued must never be lower than
+			// Processed + Dropped + Broken
 			client.statistics.EventsEnqueuedAdd(1)
+			client.sessionManager.Pub(key, bundle)
 		}
 	}
 
@@ -299,7 +325,9 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 			}
 			// buf is empty here, so the bundle can never be sent: its Thread or
 			// Log alone exceeds LimitBufferSize (they are not trimmed), or its
-			// event is still too large after trimming.
+			// event is still too large after trimming. If even the event
+			// without attributes does not fit, AddBundle returns an error
+			// instead, and the bundle does not reach this branch.
 			if added == buffer.TooMuch {
 				client.Logger.Error(oversizedBundleDroppedMsg, append(buf.ZapStats(), zap.String("key", key))...)
 				client.statistics.EventsDroppedAdd(1)
@@ -419,14 +447,28 @@ func (client *DataSetClient) isProcessingAddEvents() bool {
 // - tries (till 50% of shutdownMaxTimeout) to finish processing of all the incoming events
 // - tries (till 80% of shutdownMaxTimeout) to process (add into buffers) all the events,
 // - tries (till 100% of shutdownMaxTimeout) to send processed events (buffers) into DataSet
+//
+// It is safe to call Shutdown more than once, also concurrently. Only the first
+// call shuts down. Every other call logs a warning, waits until the first call
+// has finished and returns the same error.
 func (client *DataSetClient) Shutdown() error {
 	// mark as finished to prevent processing of further events. Only the
-	// first call shuts down: the steps below close channels. Later calls are
-	// a no-op, as a component's Shutdown may be called more than once.
+	// first call shuts down, as the steps close channels. A later call must
+	// not return before the first one has finished: its caller may exit the
+	// process and lose the buffers that are still being sent.
 	if !client.finished.CompareAndSwap(false, true) {
 		client.Logger.Warn(errMsgAlreadyShutDown)
-		return nil
+		<-client.shutdownDone
+		return client.shutdownErr
 	}
+	// shutdownErr is written before shutdownDone is closed and read only
+	// after it is closed, so it needs no lock
+	client.shutdownErr = client.shutdown()
+	close(client.shutdownDone)
+	return client.shutdownErr
+}
+
+func (client *DataSetClient) shutdown() error {
 	client.Logger.Info("Shutting down - BEGIN")
 	// start measuring processing time
 	processingStart := time.Now()

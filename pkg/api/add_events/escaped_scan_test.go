@@ -17,6 +17,7 @@
 package add_events
 
 import (
+	"encoding/json"
 	"math"
 	"math/rand"
 	"strings"
@@ -112,6 +113,51 @@ func TestEscapedLenMatchesEncodingJSON(t *testing.T) {
 	key := "some.reasonably.long.attribute.key.with<chars>"
 	assert.Equal(t, 0.0, testing.AllocsPerRun(100, func() { _ = escapedLen(key) }))
 	assert.Equal(t, len(key), escapedPrefixLen(key, math.MaxInt))
+}
+
+// The tests above compare escapedPrefixLen with referenceEscapedPrefixLen,
+// which uses the same cost table, so a wrong cost would pass them. This one
+// checks against the encoder itself: the prefix fits, ends on a rune boundary,
+// and is the longest that fits.
+func TestEscapedScanMatchesEncoderOnRandomBytes(t *testing.T) {
+	rng := rand.New(rand.NewSource(7))
+	marshalledLen := func(s string) int {
+		ser, err := json.Marshal(s)
+		require.NoError(t, err)
+		return len(ser) - 2
+	}
+	for n := 0; n < 2000; n++ {
+		b := make([]byte, rng.Intn(40))
+		for i := range b {
+			switch rng.Intn(3) {
+			case 0:
+				b[i] = byte(rng.Intn(256))
+			case 1:
+				b[i] = byte(0x80 + rng.Intn(0x80))
+			default:
+				b[i] = byte('a' + rng.Intn(26))
+			}
+		}
+		s := string(b)
+		full := marshalledLen(s)
+		// the offsets where the encoder starts a new rune (or invalid byte)
+		boundary := map[int]bool{len(s): true}
+		for i := 0; i < len(s); {
+			boundary[i] = true
+			_, size := utf8.DecodeRuneInString(s[i:])
+			i += size
+		}
+		require.Equal(t, full, escapedLen(s), "%q", s)
+		for budget := 0; budget <= full; budget++ {
+			p := escapedPrefixLen(s, budget)
+			require.True(t, boundary[p], "%q budget %d: cut at %d splits a rune", s, budget, p)
+			require.LessOrEqual(t, marshalledLen(s[:p]), budget, "%q budget %d", s, budget)
+			if p < len(s) {
+				_, size := utf8.DecodeRuneInString(s[p:])
+				require.Greater(t, marshalledLen(s[:p+size]), budget, "%q budget %d: a longer prefix fits", s, budget)
+			}
+		}
+	}
 }
 
 func BenchmarkEscapedPrefixLen(b *testing.B) {
