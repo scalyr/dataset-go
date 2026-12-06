@@ -19,6 +19,7 @@ package buffer
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/scalyr/dataset-go/pkg/buffer_config"
@@ -303,11 +304,11 @@ func (buffer *Buffer) appendEvent(event *add_events.Event, eventSer []byte) {
 }
 
 func (buffer *Buffer) trimEvent(event *add_events.Event) *add_events.Event {
-	remaining := LimitBufferSize - buffer.BufferLengths()
+	remaining := LimitBufferSize - buffer.usedBytes()
 
 	newEvent := event.CloneWithoutAttrs()
 	eventSer, _ := json.Marshal(*newEvent)
-	remaining -= int32(len(eventSer))
+	remaining -= len(eventSer)
 	if remaining < 0 {
 		// we have messed up, we should have reduced log or thread :/
 		return nil
@@ -315,13 +316,25 @@ func (buffer *Buffer) trimEvent(event *add_events.Event) *add_events.Event {
 
 	remaining -= 2
 
-	newEvent.Attrs = add_events.TrimAttrs(event.Attrs, int(remaining))
+	newEvent.Attrs = add_events.TrimAttrs(event.Attrs, remaining)
 
 	return newEvent
 }
 
 func (buffer *Buffer) canAppend(data []byte) bool {
-	return buffer.BufferLengths()+int32(len(data)+1) < LimitBufferSize
+	return fitsInBuffer(buffer.usedBytes(), len(data))
+}
+
+// fitsInBuffer reports whether n more bytes, plus a separator, fit next to the
+// used ones. It works in int: converting a length over math.MaxInt32 to int32
+// wraps, and 4 GiB + 5 would pass as 5.
+func fitsInBuffer(used, n int) bool {
+	return n < LimitBufferSize && used < LimitBufferSize && used+n+1 < LimitBufferSize
+}
+
+// usedBytes is BufferLengths in int, so that it cannot wrap.
+func (buffer *Buffer) usedBytes() int {
+	return buffer.lenSessionInfo + int(buffer.lenThreads) + int(buffer.lenLogs) + int(buffer.lenEvents)
 }
 
 func (buffer *Buffer) ShouldSendSize() bool {
@@ -337,7 +350,7 @@ func (buffer *Buffer) ShouldPurgeAge(lifetime time.Duration) bool {
 }
 
 func (buffer *Buffer) BufferLengths() int32 {
-	return int32(buffer.lenSessionInfo) + buffer.lenThreads + buffer.lenLogs + buffer.lenEvents
+	return int32(min(buffer.usedBytes(), math.MaxInt32))
 }
 
 func (buffer *Buffer) CountEvents() int32 {
