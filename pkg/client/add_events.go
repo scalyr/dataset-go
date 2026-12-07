@@ -260,6 +260,16 @@ func (client *DataSetClient) AddEvents(bundles []*add_events.EventBundle) error 
 		}
 	}
 
+	// Shutdown closed the session manager while this call was publishing, so
+	// some of its events may have been dropped. Return an error, so that the
+	// caller does not treat the batch as sent. The error can be a false alarm
+	// when every event got through before the close. It misses an event the
+	// manager had already taken for a busy session and dropped after this
+	// check; that one is only counted as dropped.
+	if client.sessionsClosed.Load() {
+		return fmt.Errorf("client was shut down while adding events - some of them may have been dropped")
+	}
+
 	return nil
 }
 
@@ -376,6 +386,9 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 		case msg, ok := <-eventsChannel:
 			// client.Logger.Debug("Processing message for key", zap.String("key", key))
 			if !ok {
+				// closed by the session manager's Close. Shutdown may have
+				// closed eventsProcessingDone too, and select picks either.
+				publish(key, buf)
 				return
 			}
 			event, ok := msg.(EventWithMeta)
@@ -588,6 +601,17 @@ func (client *DataSetClient) shutdown() error {
 		time.Sleep(backoffDelay)
 		retryNum++
 	}
+
+	// End the sessions, so their goroutines return. Once none of them can
+	// publish another buffer, close bufferChannel, so mainLoop returns after
+	// sending what is left. Do not wait for that here: a retried request can
+	// take longer than the shutdown timeout allows.
+	client.sessionsClosed.Store(true)
+	client.sessionManager.Close()
+	go func() {
+		client.sessionManager.Wait()
+		close(client.bufferChannel)
+	}()
 
 	// construct error messages
 	if client.isProcessingEvents() {

@@ -87,7 +87,10 @@ type DataSetClient struct {
 	retryAfterMu   sync.RWMutex
 	// indicates that client has been shut down and no further processing is possible
 	finished atomic.Bool
-	Logger   *zap.Logger
+	// sessionsClosed is set by Shutdown just before it closes the session
+	// manager, after which Pub drops events, see AddEvents
+	sessionsClosed atomic.Bool
+	Logger         *zap.Logger
 
 	firstReceivedAt atomic.Int64
 	// timestamp of last event so far processed by client
@@ -242,6 +245,7 @@ func NewClient(
 		logger,
 		dataClient.processEvents,
 		session_manager.WithMaxSessions(cfg.BufferSettings.EffectiveMaxSessions(), dataClient.onSessionRejected),
+		session_manager.WithOnClosed(dataClient.onSessionManagerClosed),
 	)
 
 	// run statistics sweeper
@@ -431,16 +435,22 @@ func (client *DataSetClient) sendBufferWithRetryPolicy(buf *buffer.Buffer) bool 
 }
 
 func (client *DataSetClient) statisticsSweeper() {
-	// TODO: remove me :)
-	for i := uint64(0); ; i++ {
+	ticker := time.NewTicker(15 * time.Second)
+	defer ticker.Stop()
+	for {
 		client.logStatistics()
-		// wait for some time before new sweep
-		time.Sleep(15 * time.Second)
+		select {
+		case <-client.buffersProcessingDone:
+			// Shutdown logs the statistics from here on
+			return
+		case <-ticker.C:
+		}
 	}
 }
 
 func (client *DataSetClient) mainLoop() {
 	statsTicker := time.NewTicker(30 * time.Second)
+	defer statsTicker.Stop()
 	for {
 		select {
 		case <-client.buffersProcessingDone:
@@ -725,4 +735,12 @@ func (client *DataSetClient) onSessionRejected(_ string, _ interface{}) {
 		// the key is left out: it is built from sender-controlled values
 		zap.Int("maxSessions", client.Config.BufferSettings.EffectiveMaxSessions()),
 	)
+}
+
+// onSessionManagerClosed is called for an event published after Shutdown
+// closed the session manager, by an AddEvents that passed the finished check
+// just before, or one the manager was still handing to a busy session. The
+// event is dropped and counted; AddEvents reports it, see sessionsClosed.
+func (client *DataSetClient) onSessionManagerClosed(_ string, _ interface{}) {
+	client.statistics.EventsDroppedAdd(1)
 }
