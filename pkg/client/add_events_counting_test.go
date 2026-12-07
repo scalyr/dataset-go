@@ -141,7 +141,71 @@ func TestOnlyEventsOfDroppedBufferAreCountedAsDropped(t *testing.T) {
 	assert.Equal(t, uint64(1), s.Buffers.Dropped())
 	assert.Equal(t, uint64(1), s.Buffers.Processed())
 	assertEventsAccounted(t, client, 3, 1)
+	assert.InDelta(t, 0.75, s.Events.SuccessRate(), 1e-9)
+	assert.InDelta(t, 0.5, s.Buffers.SuccessRate(), 1e-9)
 	require.NoError(t, client.Shutdown())
+}
+
+// The success rate is the delivered share of the events that are done: half
+// of them were delivered, so it is 0.5.
+func TestEventsSuccessRateWithOneOfTwoBuffersDropped(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if requests.Add(1) == 1 {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"status":"error/client/badParam","message":"bad"}`))
+			return
+		}
+		writeSuccess(t, w)
+	}))
+	defer server.Close()
+
+	cfg := newDataSetConfig(server.URL, *newBufferSettings(
+		buffer_config.WithMaxLifetime(10*time.Millisecond),
+		buffer_config.WithPurgeOlderThan(time.Hour),
+	), *newDataSetServerHostSettings())
+	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
+	require.NoError(t, err)
+
+	require.NoError(t, client.AddEvents(threeBundles()))
+	waitForBuffersDone(t, client, 1)
+	require.NoError(t, client.AddEvents(threeBundles()))
+	waitForBuffersDone(t, client, 2)
+
+	s := client.Statistics()
+	assertEventsAccounted(t, client, 3, 3)
+	assert.InDelta(t, 0.5, s.Events.SuccessRate(), 1e-9)
+	assert.InDelta(t, 0.5, s.Buffers.SuccessRate(), 1e-9)
+	require.NoError(t, client.Shutdown())
+}
+
+// The third way a buffer is dropped: its payload cannot be built. All of its
+// events move from processed to dropped, as for a rejected buffer.
+func TestEventsOfBufferWithUnbuildablePayloadAreCountedAsDropped(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		writeSuccess(t, w)
+	}))
+	defer server.Close()
+
+	cfg := newDataSetConfig(server.URL, *newBufferSettings(
+		buffer_config.WithMaxLifetime(10*time.Millisecond),
+		buffer_config.WithPurgeOlderThan(time.Hour),
+	), *newDataSetServerHostSettings())
+	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
+	require.NoError(t, err)
+
+	bundles := threeBundles()
+	bundles[1].Event.Attrs["flaky"] = failsOnSecondMarshal{calls: &atomic.Int32{}}
+	require.NoError(t, client.AddEvents(bundles))
+	waitForBuffersDone(t, client, 1)
+
+	assert.Equal(t, int32(0), requests.Load(), "the buffer reached the server")
+	assert.Equal(t, uint64(1), client.Statistics().Buffers.Dropped())
+	assertEventsAccounted(t, client, 0, 3)
+	require.NoError(t, client.Shutdown())
+	assertEventsAccounted(t, client, 0, 3)
 }
 
 // A buffer dropped while Shutdown runs makes Shutdown count its events as
@@ -190,8 +254,9 @@ func TestShutdownCountsEventsOfBufferDroppedDuringShutdown(t *testing.T) {
 	assert.True(t, found, "Shutdown did not report the dropped events")
 }
 
-// The client in the next two tests is not shut down: the counters are set by
-// hand, so Shutdown would wait for events that never come.
+// The next two tests set the counters by hand. Before Shutdown they mark the
+// waiting items as processed, so Shutdown does not wait for items that never
+// come.
 
 // The number in "not all events have been processed" is what is still
 // waiting, so dropped and broken events are not part of it, and it never
@@ -220,6 +285,9 @@ func TestEventsWaiting(t *testing.T) {
 			client.statistics.EventsDroppedAdd(c.dropped)
 			client.statistics.EventsBrokenAdd(c.broken)
 			assert.Equal(t, c.want, client.eventsWaiting())
+
+			client.statistics.EventsProcessedAdd(c.want)
+			assert.NoError(t, client.Shutdown())
 		})
 	}
 }
@@ -236,6 +304,7 @@ func TestBuffersWaiting(t *testing.T) {
 	assert.Equal(t, uint64(4), client.buffersWaiting())
 	client.statistics.BuffersProcessedAdd(10)
 	assert.Equal(t, uint64(0), client.buffersWaiting(), "must not wrap")
+	assert.NoError(t, client.Shutdown())
 }
 
 // Statistics is never nil, also before anything was received or sent, so a

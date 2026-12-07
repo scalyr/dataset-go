@@ -587,17 +587,16 @@ func (stats QueueStats) Waiting() uint64 {
 	return stats.enqueued - done
 }
 
-// SuccessRate of items processing
-// (Processed - Dropped - Broken) / Processed
-// Dropped and broken items are not part of processed, so they can outnumber it
-// (for example every buffer dropped during an outage). Report 0 then instead of
-// wrapping.
+// SuccessRate of items processing: Processed / (Processed + Dropped + Broken),
+// the processed share of the items that are done. Dropped and broken items are
+// not part of processed. It is 0 when nothing is done.
 func (stats QueueStats) SuccessRate() float64 {
-	failed := stats.dropped + stats.broken
-	if stats.processed == 0 || failed >= stats.processed {
+	// summed as float64, so a sum beyond MaxUint64 does not wrap
+	done := float64(stats.processed) + float64(stats.dropped) + float64(stats.broken)
+	if done == 0 {
 		return 0.0
 	}
-	return float64(stats.processed-failed) / float64(stats.processed)
+	return float64(stats.processed) / done
 }
 
 // ProcessingTime is duration of the processing

@@ -314,7 +314,7 @@ func TestExport(t *testing.T) {
 	assert.Equal(t, exp.Buffers.Broken(), uint64(1))
 	assert.Equal(t, exp.Buffers.Waiting(), uint64(889))
 	assert.Equal(t, exp.Buffers.ProcessingTime(), time.Second)
-	assert.Equal(t, exp.Buffers.SuccessRate(), .89)
+	assert.InDelta(t, 100.0/111, exp.Buffers.SuccessRate(), 1e-9)
 
 	assert.Equal(t, exp.Events.Enqueued(), uint64(2000))
 	assert.Equal(t, exp.Events.Processed(), uint64(200))
@@ -322,7 +322,7 @@ func TestExport(t *testing.T) {
 	assert.Equal(t, exp.Events.Broken(), uint64(2))
 	assert.Equal(t, exp.Events.Waiting(), uint64(1778))
 	assert.Equal(t, exp.Events.ProcessingTime(), time.Second)
-	assert.Equal(t, exp.Events.SuccessRate(), .89)
+	assert.InDelta(t, 200.0/222, exp.Events.SuccessRate(), 1e-9)
 
 	assert.Equal(t, exp.Transfer.BytesSent(), uint64(3000))
 	assert.Equal(t, exp.Transfer.BytesAccepted(), uint64(300))
@@ -372,9 +372,9 @@ func TestQueueStatsDoNotWrap(t *testing.T) {
 		waiting     uint64
 		successRate float64
 	}{
-		{"more dropped than processed", QueueStats{enqueued: 3, processed: 1, dropped: 2}, 0, 0},
-		{"more broken than processed", QueueStats{enqueued: 3, processed: 1, broken: 2}, 0, 0},
-		{"failed equals processed", QueueStats{enqueued: 4, processed: 2, dropped: 1, broken: 1}, 0, 0},
+		{"more dropped than processed", QueueStats{enqueued: 4, processed: 1, dropped: 3}, 0, 0.25},
+		{"more broken than processed", QueueStats{enqueued: 4, processed: 1, broken: 3}, 0, 0.25},
+		{"failed equals processed", QueueStats{enqueued: 4, processed: 2, dropped: 1, broken: 1}, 0, 0.5},
 		{"done read ahead of enqueued", QueueStats{enqueued: 5, processed: 6}, 0, 1},
 		{"nothing done", QueueStats{enqueued: 5}, 5, 0},
 		{"all processed", QueueStats{enqueued: 5, processed: 5}, 0, 1},
@@ -383,6 +383,34 @@ func TestQueueStatsDoNotWrap(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			assert.Equal(t, tt.waiting, tt.stats.Waiting())
 			assert.Equal(t, tt.successRate, tt.stats.SuccessRate())
+		})
+	}
+}
+
+// Dropped and broken items are not part of processed, so the success rate is
+// the processed share of everything that is done.
+func TestQueueStatsSuccessRate(t *testing.T) {
+	tests := []struct {
+		name  string
+		stats QueueStats
+		want  float64
+	}{
+		{"nothing done", QueueStats{}, 0},
+		{"nothing done yet", QueueStats{enqueued: 5}, 0},
+		{"all processed", QueueStats{processed: 10}, 1},
+		{"one of ten dropped", QueueStats{processed: 9, dropped: 1}, 0.9},
+		{"one of ten broken", QueueStats{processed: 9, broken: 1}, 0.9},
+		{"half dropped", QueueStats{processed: 3, dropped: 3}, 0.5},
+		{"all dropped", QueueStats{dropped: 5}, 0},
+		{"all broken", QueueStats{broken: 5}, 0},
+		{"dropped and broken", QueueStats{processed: 2, dropped: 1, broken: 1}, 0.5},
+		{"sum beyond uint64", QueueStats{processed: math.MaxUint64, dropped: math.MaxUint64}, 0.5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := tt.stats.SuccessRate()
+			assert.InDelta(t, tt.want, got, 1e-9)
+			assert.False(t, math.IsNaN(got) || math.IsInf(got, 0))
 		})
 	}
 }
