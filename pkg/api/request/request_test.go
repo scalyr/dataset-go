@@ -18,12 +18,16 @@ package request
 
 import (
 	"compress/gzip"
+	"context"
 	"io"
 	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 
 	"github.com/scalyr/dataset-go/pkg/config"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMissingAuthJSONResponse(t *testing.T) {
@@ -111,4 +115,47 @@ func TestHttpRequestMissingKeyFailsWithoutRequest(t *testing.T) {
 	r, err := NewApiRequest(http.MethodPost, "/api/addEvents").WithWriteLog(config.DataSetTokens{ReadLog: "readLog"}).HttpRequest()
 	assert.Nil(t, r)
 	assert.EqualError(t, err, "no API Key Found - Supported Tokens for /api/addEvents are [WriteLog]")
+}
+
+type ctxKey struct{}
+
+func TestHttpRequestUsesGivenContext(t *testing.T) {
+	ctx := context.WithValue(context.Background(), ctxKey{}, "v")
+	r, err := NewApiRequest(http.MethodPost, "/api/addEvents").WithWriteLog(config.DataSetTokens{WriteLog: "AAAA"}).WithContext(ctx).HttpRequest()
+	require.NoError(t, err)
+	assert.Equal(t, "v", r.Context().Value(ctxKey{}))
+}
+
+func TestHttpRequestWithoutContextUsesBackground(t *testing.T) {
+	r, err := NewApiRequest(http.MethodGet, "/meh").HttpRequest()
+	require.NoError(t, err)
+	assert.Equal(t, context.Background(), r.Context())
+}
+
+func TestHttpRequestNilContextFails(t *testing.T) {
+	var ctx context.Context
+	r, err := NewApiRequest(http.MethodGet, "/meh").WithContext(ctx).HttpRequest()
+	assert.Nil(t, r)
+	assert.EqualError(t, err, "request context must not be nil")
+}
+
+// A request built with a cancelled context is not sent: the client returns
+// context.Canceled, and the server never sees it.
+func TestHttpRequestCancelledContextIsNotSent(t *testing.T) {
+	var hits atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	r, err := NewApiRequest(http.MethodPost, server.URL).WithPayload([]byte("{}")).WithContext(ctx).HttpRequest()
+	require.NoError(t, err)
+	resp, err := server.Client().Do(r)
+	if resp != nil {
+		_ = resp.Body.Close()
+	}
+	assert.ErrorIs(t, err, context.Canceled)
+	assert.Equal(t, int32(0), hits.Load())
 }

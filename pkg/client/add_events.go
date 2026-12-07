@@ -57,6 +57,10 @@ const (
 // fails the same way on every attempt and says nothing about the server.
 var errCannotCreatePayload = errors.New("cannot create payload")
 
+// errShutdownDeadline marks a buffer dropped because Shutdown reached its
+// deadline before the buffer was sent.
+var errShutdownDeadline = errors.New("shutdown deadline reached")
+
 /*
 Wrapper around: https://app.scalyr.com/help/api#addEvents
 */
@@ -480,10 +484,16 @@ func (client *DataSetClient) isProcessingAddEvents() bool {
 }
 
 // Shutdown takes care of shutdown of client. It does following steps
-// - stops processing of new events,
-// - tries (till 50% of shutdownMaxTimeout) to finish processing of all the incoming events
-// - tries (till 80% of shutdownMaxTimeout) to process (add into buffers) all the events,
-// - tries (till 100% of shutdownMaxTimeout) to send processed events (buffers) into DataSet
+//   - stops processing of new events,
+//   - tries (till 50% of shutdownMaxTimeout) to finish processing of all the incoming events
+//   - tries (till 80% of shutdownMaxTimeout) to process (add into buffers) all the events,
+//   - tries (till 100% of shutdownMaxTimeout) to send processed events (buffers) into DataSet,
+//   - then cancels the requests still in flight and the retries still waiting,
+//     drops the buffers that were not sent, and counts them and their events
+//     as dropped.
+//
+// When Shutdown returns, no request of the client is running any more, and
+// none will start. The error reports what was dropped.
 //
 // It is safe to call Shutdown more than once, also concurrently. Only the first
 // call shuts down. Every other call logs a warning, waits until the first call
@@ -633,14 +643,23 @@ func (client *DataSetClient) shutdown() error {
 
 	// End the sessions, so their goroutines return. Once none of them can
 	// publish another buffer, close bufferChannel, so mainLoop returns after
-	// sending what is left. Do not wait for that here: a retried request can
-	// take longer than the shutdown timeout allows.
+	// sending what is left. What is left may still be sent until the
+	// deadline. Then cancel sendCtx: mainLoop drops the buffers it has not
+	// sent, and returns at once, so waiting for it is bounded.
 	client.sessionsClosed.Store(true)
 	client.sessionManager.Close()
 	go func() {
 		client.sessionManager.Wait()
 		close(client.bufferChannel)
 	}()
+	deadline := time.NewTimer(time.Until(expFinishTime))
+	select {
+	case <-client.mainLoopDone:
+	case <-deadline.C:
+	}
+	deadline.Stop()
+	client.cancelSend()
+	<-client.mainLoopDone
 
 	// construct error messages
 	if client.isProcessingEvents() {
@@ -738,7 +757,7 @@ func (client *DataSetClient) sendAddEventsBuffer(buf *buffer.Buffer) (*add_event
 
 	httpRequest, err := request.NewApiRequest(
 		http.MethodPost, client.addEventsEndpointUrl,
-	).WithWriteLog(client.Config.Tokens).WithPayload(payload).WithUserAgent(client.userAgent).HttpRequest()
+	).WithWriteLog(client.Config.Tokens).WithPayload(payload).WithUserAgent(client.userAgent).WithContext(client.sendCtx).HttpRequest()
 	if err != nil {
 		return nil, len(payload), fmt.Errorf("cannot create request: %w", err)
 	}
