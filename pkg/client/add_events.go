@@ -465,8 +465,6 @@ func (client *DataSetClient) isProcessingEvents() bool {
 	return client.statistics.EventsEnqueued() > (client.statistics.EventsProcessed() + client.statistics.EventsDropped() + client.statistics.EventsBroken())
 }
 
-// isProcessingEvents returns True if there are still some unprocessed events.
-// False otherwise.
 // eventsWaiting is the number of events that are neither processed, dropped
 // nor broken yet
 func (client *DataSetClient) eventsWaiting() uint64 {
@@ -479,6 +477,8 @@ func (client *DataSetClient) buffersWaiting() uint64 {
 	return client.statistics.Export(0).Buffers.Waiting()
 }
 
+// isProcessingAddEvents returns True while some AddEvents call has not
+// returned yet. False otherwise.
 func (client *DataSetClient) isProcessingAddEvents() bool {
 	return client.statistics.AddEventsEntered() > client.statistics.AddEventsExited()
 }
