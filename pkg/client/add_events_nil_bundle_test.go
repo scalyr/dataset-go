@@ -68,7 +68,6 @@ func TestAddEventsSkipsNilBundlesAndEvents(t *testing.T) {
 			assert.NoError(t, client.AddEvents(tc.batch))
 			require.NoError(t, client.Shutdown())
 
-			// Statistics() is nil when nothing was processed, so read the counters
 			stats := client.statistics
 			assert.Equal(t, uint64(len(tc.expected)+tc.invalid), stats.EventsEnqueued())
 			assert.Equal(t, uint64(len(tc.expected)), stats.EventsProcessed())

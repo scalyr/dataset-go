@@ -354,6 +354,34 @@ func (stats *Statistics) EventsDroppedAdd(i uint64) {
 	stats.add(stats.cEventsDropped, i)
 }
 
+// EventsMoveProcessedToDropped moves i events from Processed to Dropped, for
+// events that were counted as processed when their buffer was published and
+// were then lost because the buffer was dropped. Enqueued = Processed +
+// Dropped + Broken keeps holding. It moves at most what Processed holds, so
+// the counter cannot wrap.
+//
+// Dropped is increased before Processed is decreased: Export reads Processed
+// first, so a concurrent snapshot can briefly count the events twice, which
+// Waiting clamps, but never miss them, which would report them as waiting.
+func (stats *Statistics) EventsMoveProcessedToDropped(i uint64) {
+	for {
+		processed := stats.eventsProcessed.Load()
+		n := min(i, processed)
+		if n == 0 {
+			return
+		}
+		// reserve the dropped events first, see above; undo when the
+		// compare-and-swap loses to another update
+		stats.eventsDropped.Add(n)
+		if stats.eventsProcessed.CompareAndSwap(processed, processed-n) {
+			stats.add(stats.cEventsDropped, n)
+			stats.addSigned(stats.cEventsProcessed, -int64(n))
+			return
+		}
+		stats.eventsDropped.Add(^(n - 1))
+	}
+}
+
 func (stats *Statistics) EventsBrokenAdd(i uint64) {
 	stats.eventsBroken.Add(i)
 	stats.add(stats.cEventsBroken, i)
@@ -404,6 +432,17 @@ func (stats *Statistics) add(counter metric.Int64UpDownCounter, i uint64) {
 		counter.Add(
 			context.Background(),
 			int64(i),
+			metric.WithAttributes(stats.attributes...),
+		)
+	}
+}
+
+// addSigned is add for a decrement; it is used off the hot path only
+func (stats *Statistics) addSigned(counter metric.Int64UpDownCounter, i int64) {
+	if counter != nil {
+		counter.Add(
+			context.Background(),
+			i,
 			metric.WithAttributes(stats.attributes...),
 		)
 	}
@@ -548,17 +587,16 @@ func (stats QueueStats) Waiting() uint64 {
 	return stats.enqueued - done
 }
 
-// SuccessRate of items processing
-// (Processed - Dropped - Broken) / Processed
-// Dropped and broken items are not part of processed, so they can outnumber it
-// (for example every buffer dropped during an outage). Report 0 then instead of
-// wrapping.
+// SuccessRate of items processing: Processed / (Processed + Dropped + Broken),
+// the processed share of the items that are done. Dropped and broken items are
+// not part of processed. It is 0 when nothing is done.
 func (stats QueueStats) SuccessRate() float64 {
-	failed := stats.dropped + stats.broken
-	if stats.processed == 0 || failed >= stats.processed {
+	// summed as float64, so a sum beyond MaxUint64 does not wrap
+	done := float64(stats.processed) + float64(stats.dropped) + float64(stats.broken)
+	if done == 0 {
 		return 0.0
 	}
-	return float64(stats.processed-failed) / float64(stats.processed)
+	return float64(stats.processed) / done
 }
 
 // ProcessingTime is duration of the processing
@@ -598,7 +636,12 @@ func (stats TransferStats) BuffersProcessed() uint64 {
 }
 
 // ThroughputBpS is the throughput based on BytesAccepted
+// It is 0 while the processing time is not positive, e.g. before anything
+// was sent.
 func (stats TransferStats) ThroughputBpS() float64 {
+	if stats.processingTime <= 0 {
+		return 0
+	}
 	return float64(stats.bytesAccepted) / stats.processingTime.Seconds()
 }
 

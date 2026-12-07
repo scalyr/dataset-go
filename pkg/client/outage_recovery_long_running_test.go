@@ -251,4 +251,9 @@ func TestOutageLongerThanRetryBudgetIsReported(t *testing.T) {
 	assert.Positive(t, stats.Buffers.Dropped(), "dropped buffers were not counted")
 	assert.Zero(t, stats.Buffers.Processed())
 	assert.Zero(t, stats.Buffers.Waiting())
+	// every accepted event was lost with its buffer
+	assert.Equal(t, uint64(accepted), stats.Events.Enqueued())
+	assert.Equal(t, uint64(accepted), stats.Events.Dropped(), "events of dropped buffers were not counted")
+	assert.Zero(t, stats.Events.Processed())
+	assert.Zero(t, stats.Events.Waiting())
 }

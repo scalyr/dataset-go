@@ -850,11 +850,12 @@ func TestAddEventsDoNotRetryForever(t *testing.T) {
 
 	stats := sc.Statistics()
 	assert.Equal(t, uint64(1), stats.Events.Enqueued())
-	assert.Equal(t, uint64(1), stats.Events.Processed())
+	// the event of the dropped buffer is lost, so it is dropped, not processed
+	assert.Equal(t, uint64(0), stats.Events.Processed())
 	assert.Equal(t, uint64(0), stats.Events.Waiting())
-	assert.Equal(t, uint64(0), stats.Events.Dropped())
+	assert.Equal(t, uint64(1), stats.Events.Dropped())
 	assert.Equal(t, uint64(0), stats.Events.Broken())
-	assert.Equal(t, 1.0, stats.Events.SuccessRate())
+	assert.Equal(t, 0.0, stats.Events.SuccessRate())
 	assert.Equal(t, uint64(1), stats.Buffers.Enqueued())
 	assert.Equal(t, uint64(0), stats.Buffers.Processed())
 	assert.Equal(t, uint64(0), stats.Buffers.Waiting())

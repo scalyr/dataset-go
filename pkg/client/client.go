@@ -496,27 +496,27 @@ func (client *DataSetClient) createBackOff(maxElapsedTime time.Duration) backoff
 	}
 }
 
-// Statistics returns statistics about events, buffers processing from the start time
+// Statistics returns statistics about events, buffers processing from the start time.
+// It is never nil. Before the first buffer was sent its processing time is 0.
 func (client *DataSetClient) Statistics() *statistics.ExportedStatistics {
-	// for how long are events being processed
+	return client.statistics.Export(max(client.processingDuration(), 0))
+}
+
+// processingDuration is the time from the first received event to the last
+// sent buffer. It is not positive until a buffer was sent.
+func (client *DataSetClient) processingDuration() time.Duration {
 	firstAt := time.Unix(0, client.firstReceivedAt.Load())
 	lastAt := time.Unix(0, client.lastAcceptedAt.Load())
-	processingDur := lastAt.Sub(firstAt)
-	processingInSec := processingDur.Seconds()
-
-	// if nothing was processed, do not log statistics
-	if processingInSec <= 0 {
-		return nil
-	}
-
-	return client.statistics.Export(processingDur)
+	return lastAt.Sub(firstAt)
 }
 
 func (client *DataSetClient) logStatistics() {
-	stats := client.Statistics()
-	if stats == nil {
+	// if nothing was processed, do not log statistics
+	processingDur := client.processingDuration()
+	if processingDur <= 0 {
 		return
 	}
+	stats := client.statistics.Export(processingDur)
 
 	a := stats.AddEvents
 	client.Logger.Info(
@@ -704,6 +704,8 @@ func (client *DataSetClient) setRetryAfter(t time.Time) {
 
 func (client *DataSetClient) onBufferDrop(buf *buffer.Buffer, status uint32, err error) {
 	client.statistics.BuffersDroppedAdd(1)
+	// publishBuffer counted these events as processed, but they are lost
+	client.statistics.EventsMoveProcessedToDropped(uint64(buf.CountEvents()))
 	client.Logger.Error(
 		"Dropping buffer",
 		buf.ZapStats(
