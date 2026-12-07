@@ -17,6 +17,7 @@
 package statistics
 
 import (
+	"math"
 	"math/rand"
 	"testing"
 	"time"
@@ -362,4 +363,35 @@ func TestNewStatisticsWithoutLoggerOrMeter(t *testing.T) {
 			assert.Equal(t, uint64(1), stats.EventsEnqueued())
 		})
 	}
+}
+
+func TestQueueStatsDoNotWrap(t *testing.T) {
+	tests := []struct {
+		name        string
+		stats       QueueStats
+		waiting     uint64
+		successRate float64
+	}{
+		{"more dropped than processed", QueueStats{enqueued: 3, processed: 1, dropped: 2}, 0, 0},
+		{"more broken than processed", QueueStats{enqueued: 3, processed: 1, broken: 2}, 0, 0},
+		{"failed equals processed", QueueStats{enqueued: 4, processed: 2, dropped: 1, broken: 1}, 0, 0},
+		{"done read ahead of enqueued", QueueStats{enqueued: 5, processed: 6}, 0, 1},
+		{"nothing done", QueueStats{enqueued: 5}, 5, 0},
+		{"all processed", QueueStats{enqueued: 5, processed: 5}, 0, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.waiting, tt.stats.Waiting())
+			assert.Equal(t, tt.successRate, tt.stats.SuccessRate())
+		})
+	}
+}
+
+func TestAddEventsStatsWaitingDoesNotWrap(t *testing.T) {
+	assert.Equal(t, uint64(0), AddEventsStats{entered: 1, exited: 2}.Waiting())
+	assert.Equal(t, uint64(0), AddEventsStats{entered: 2, exited: 2}.Waiting())
+	assert.Equal(t, uint64(1), AddEventsStats{entered: 3, exited: 2}.Waiting())
+	assert.Equal(t, uint64(0), AddEventsStats{}.Waiting())
+	assert.Equal(t, uint64(0), AddEventsStats{exited: math.MaxUint64}.Waiting())
+	assert.Equal(t, uint64(math.MaxUint64), AddEventsStats{entered: math.MaxUint64}.Waiting())
 }
