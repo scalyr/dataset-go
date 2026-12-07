@@ -37,25 +37,123 @@ func keyOf(t *testing.T, groupBy []string, attrs map[string]interface{}) string 
 	return NewEventWithMeta(bundle, groupBy, "default", false).Key
 }
 
-// String values are by far the common case. Their session key must stay
-// exactly what it was, so that an upgrade does not move events to new sessions.
-func TestSessionKeyForStringValuesIsUnchanged(t *testing.T) {
-	legacy := func(parts ...string) string {
-		key := ""
-		for i := 0; i < len(parts); i += 2 {
-			key += parts[i] + ":" + parts[i+1] + "___DELIM___"
-		}
-		hash := md5.Sum([]byte(key))
-		return hex.EncodeToString(hash[:])
-	}
-	groupBy := []string{"app", "serverHost"}
+// keyFromEncoding is the md5 of the documented session key encoding (see
+// extractKeyAndUpdateInfo). The key decides which session an event goes to,
+// so a change to it moves every event to a new session: this pins it.
+func keyFromEncoding(enc string) string {
+	hash := md5.Sum([]byte(enc))
+	return hex.EncodeToString(hash[:])
+}
 
-	assert.Equal(t, legacy("app", "web", "serverHost", "h"), keyOf(t, groupBy, map[string]interface{}{"app": "web"}))
-	assert.Equal(t, legacy("app", "", "serverHost", "h"), keyOf(t, groupBy, map[string]interface{}{"app": ""}))
-	assert.Equal(t, legacy("app", "čšž <&>", "serverHost", "h"), keyOf(t, groupBy, map[string]interface{}{"app": "čšž <&>"}))
-	// a missing attribute contributes only its name
-	missing := md5.Sum([]byte("app:___DELIM___serverHost:h___DELIM___"))
-	assert.Equal(t, hex.EncodeToString(missing[:]), keyOf(t, groupBy, map[string]interface{}{}))
+func TestSessionKeyEncoding(t *testing.T) {
+	groupBy := []string{"app", "logfile", "serverHost"}
+	for name, tc := range map[string]struct {
+		attrs map[string]interface{}
+		enc   string
+	}{
+		"strings":         {map[string]interface{}{"app": "web", "logfile": "/var/log/a"}, "s3:webs10:/var/log/as1:h"},
+		"missing":         {map[string]interface{}{"app": "web"}, "s3:web-s1:h"},
+		"empty string":    {map[string]interface{}{"app": "", "logfile": ""}, "s0:s0:s1:h"},
+		"multi-byte":      {map[string]interface{}{"app": "čšž"}, "s6:čšž-s1:h"},
+		"number":          {map[string]interface{}{"app": 42}, "j2:42-s1:h"},
+		"negative number": {map[string]interface{}{"app": int64(-7)}, "j2:-7-s1:h"},
+		"bool":            {map[string]interface{}{"app": false}, "j5:false-s1:h"},
+		"nil":             {map[string]interface{}{"app": nil}, "j4:null-s1:h"},
+		"map":             {map[string]interface{}{"app": map[string]interface{}{"a": 1}}, `j7:{"a":1}-s1:h`},
+		"unencodable":     {map[string]interface{}{"app": math.NaN()}, "u-s1:h"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, keyFromEncoding(tc.enc), keyOf(t, groupBy, tc.attrs))
+		})
+	}
+	// with an empty groupBy every event shares the key of the empty encoding
+	bundle := &add_events.EventBundle{Event: &add_events.Event{Attrs: map[string]interface{}{"app": "web"}}}
+	assert.Equal(t, keyFromEncoding(""), NewEventWithMeta(bundle, nil, "", false).Key)
+}
+
+// Events with one key share a session and are sent with the session info of
+// the first of them. So inputs with different session info must never share a
+// key, however their values are crafted.
+func TestSessionKeyDiffersWhenSessionInfoDiffers(t *testing.T) {
+	groupBy := []string{add_events.AttrLogFile, add_events.AttrServerHost}
+	for name, pair := range map[string][2]map[string]interface{}{
+		"delimiter in value": {
+			{add_events.AttrLogFile: "a", add_events.AttrServerHost: "___DELIM___serverHost:c"},
+			{add_events.AttrLogFile: "a___DELIM___serverHost:", add_events.AttrServerHost: "c"},
+		},
+		"missing vs empty": {
+			{add_events.AttrServerHost: "h"},
+			{add_events.AttrLogFile: "", add_events.AttrServerHost: "h"},
+		},
+		"missing marker in value": {
+			{add_events.AttrServerHost: "h"},
+			{add_events.AttrLogFile: "-", add_events.AttrServerHost: "h"},
+		},
+		"length prefix in value": {
+			{add_events.AttrLogFile: "ab", add_events.AttrServerHost: "s1:c"},
+			{add_events.AttrLogFile: "ab" + "s1:c", add_events.AttrServerHost: ""},
+		},
+		"part boundary moved": {
+			{add_events.AttrLogFile: "s1:a", add_events.AttrServerHost: "b"},
+			{add_events.AttrLogFile: "s", add_events.AttrServerHost: "1:ab"},
+		},
+		"string vs number": {
+			{add_events.AttrLogFile: "42", add_events.AttrServerHost: "h"},
+			{add_events.AttrLogFile: 42, add_events.AttrServerHost: "h"},
+		},
+		"string looks like encoded number": {
+			{add_events.AttrLogFile: "j2:42", add_events.AttrServerHost: "h"},
+			{add_events.AttrLogFile: 42, add_events.AttrServerHost: "h"},
+		},
+		"string looks like unencodable": {
+			{add_events.AttrLogFile: "u", add_events.AttrServerHost: "h"},
+			{add_events.AttrLogFile: math.NaN(), add_events.AttrServerHost: "h"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a := NewEventWithMeta(&add_events.EventBundle{Event: &add_events.Event{Attrs: pair[0]}}, groupBy, "d", false)
+			b := NewEventWithMeta(&add_events.EventBundle{Event: &add_events.Event{Attrs: pair[1]}}, groupBy, "d", false)
+			require.NotEqual(t, a.SessionInfo, b.SessionInfo, "the pair must differ in session info")
+			assert.NotEqual(t, a.Key, b.Key, "different session info must not share a session")
+		})
+	}
+}
+
+// FuzzSessionKey checks that two events with the same key have the same
+// session info, for arbitrary string values, with each attribute present or
+// missing.
+func FuzzSessionKey(f *testing.F) {
+	f.Add("a", "___DELIM___b:c", "a___DELIM___b:", "c", uint8(0xf))
+	f.Add("", "h", "", "h", uint8(0b1110))
+	f.Add("ab", "s1:c", "abs1:c", "", uint8(0xf))
+	f.Add("s1:a", "b", "s", "1:ab", uint8(0xf))
+	f.Add("-", "h", "", "h", uint8(0b1110))
+	groupBy := []string{"a", "b"}
+	f.Fuzz(func(t *testing.T, a1, b1, a2, b2 string, present uint8) {
+		attrs := func(a, b string, presentA, presentB bool) map[string]interface{} {
+			m := map[string]interface{}{}
+			if presentA {
+				m["a"] = a
+			}
+			if presentB {
+				m["b"] = b
+			}
+			return m
+		}
+		e1 := NewEventWithMeta(&add_events.EventBundle{Event: &add_events.Event{
+			ServerHost: "h",
+			Attrs:      attrs(a1, b1, present&1 != 0, present&2 != 0),
+		}}, groupBy, "d", false)
+		e2 := NewEventWithMeta(&add_events.EventBundle{Event: &add_events.Event{
+			ServerHost: "h",
+			Attrs:      attrs(a2, b2, present&4 != 0, present&8 != 0),
+		}}, groupBy, "d", false)
+		if e1.Key == e2.Key {
+			assert.Equal(t, e1.SessionInfo, e2.SessionInfo)
+		} else {
+			assert.NotEqual(t, e1.SessionInfo, e2.SessionInfo)
+		}
+	})
 }
 
 func TestSessionKeyForOtherValues(t *testing.T) {
@@ -89,8 +187,12 @@ func TestSessionKeyForOtherValues(t *testing.T) {
 	for _, pair := range [][2]interface{}{{"42", 42}, {"true", true}, {"[1]", []interface{}{1}}, {"null", nil}, {"4.2", 4.2}} {
 		assert.NotEqual(t, keyOf(t, groupBy, map[string]interface{}{"v": pair[0]}), keyOf(t, groupBy, map[string]interface{}{"v": pair[1]}), "%v", pair)
 	}
-	// nor does a crafted string that starts with the marker
+	// nor does a string crafted to look like the encoding of another value,
+	// in the current or in the earlier marker-based encoding
 	for _, pair := range [][2]interface{}{
+		{"j2:42", 42},
+		{"j4:true", true},
+		{"u", math.NaN()},
 		{"___JSON___42", 42},
 		{"___JSON___true", true},
 		{"___JSON___UNENCODABLE", math.NaN()},
@@ -101,15 +203,6 @@ func TestSessionKeyForOtherValues(t *testing.T) {
 	// distinct values of one type get distinct keys
 	assert.NotEqual(t, keyOf(t, groupBy, map[string]interface{}{"v": 1}), keyOf(t, groupBy, map[string]interface{}{"v": 2}))
 	assert.NotEqual(t, keyOf(t, groupBy, map[string]interface{}{"v": 1.5}), keyOf(t, groupBy, map[string]interface{}{"v": 2.5}))
-}
-
-// The marker changes the key only at the start of a string. A string that
-// contains it elsewhere, or a near miss of it, keeps the key it had before.
-func TestSessionKeyMarkerInsideStringKeepsLegacyKey(t *testing.T) {
-	for _, s := range []string{"x___JSON___42", "___JSON__", " ___JSON___", "___json___42"} {
-		h := md5.Sum([]byte("v:" + s + "___DELIM___"))
-		assert.Equal(t, hex.EncodeToString(h[:]), keyOf(t, []string{"v"}, map[string]interface{}{"v": s}), s)
-	}
 }
 
 // Events with one session key share a buffer, and the buffer keeps the session

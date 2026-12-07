@@ -123,6 +123,35 @@ func TestEventsMoveProcessedToDroppedUpdatesMeter(t *testing.T) {
 	assert.Equal(t, int64(10), sums[key("events_dropped")])
 }
 
+// The trimmed session infos are an OTel counter too, under a stable name.
+func TestSessionInfoTrimmedUpdatesMeter(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	provider := sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader))
+	defer func() { assert.NoError(t, provider.Shutdown(context.Background())) }()
+	var mm metric.Meter = provider.Meter("test")
+	stats, err := NewStatistics(meter_config.NewMeterConfig(&mm, "e", "n"), zap.NewNop())
+	require.NoError(t, err)
+
+	stats.SessionInfoTrimmedAdd(3)
+
+	var rm metricdata.ResourceMetrics
+	require.NoError(t, reader.Collect(context.Background(), &rm))
+	var got int64
+	for _, sm := range rm.ScopeMetrics {
+		for _, md := range sm.Metrics {
+			if md.Name != "dataset.session_info_trimmed" {
+				continue
+			}
+			s, ok := md.Data.(metricdata.Sum[int64])
+			require.True(t, ok)
+			for _, dp := range s.DataPoints {
+				got += dp.Value
+			}
+		}
+	}
+	assert.Equal(t, int64(3), got)
+}
+
 // A view of a client that has not processed anything yet.
 func TestExportZeroProcessingTime(t *testing.T) {
 	stats, err := NewStatistics(nil, zap.NewNop())

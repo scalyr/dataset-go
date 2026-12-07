@@ -50,8 +50,9 @@ type Statistics struct {
 	bytesAPISent     atomic.Uint64
 	bytesAPIAccepted atomic.Uint64
 
-	sessionsOpened atomic.Uint64
-	sessionsClosed atomic.Uint64
+	sessionsOpened     atomic.Uint64
+	sessionsClosed     atomic.Uint64
+	sessionInfoTrimmed atomic.Uint64
 
 	config     *meter_config.MeterConfig
 	meter      *metric.Meter
@@ -74,8 +75,9 @@ type Statistics struct {
 	cBytesAPISent     metric.Int64UpDownCounter
 	cBytesAPIAccepted metric.Int64UpDownCounter
 
-	cSessionsOpened metric.Int64UpDownCounter
-	cSessionsClosed metric.Int64UpDownCounter
+	cSessionsOpened     metric.Int64UpDownCounter
+	cSessionsClosed     metric.Int64UpDownCounter
+	cSessionInfoTrimmed metric.Int64UpDownCounter
 
 	hPayloadSize  metric.Int64Histogram
 	hResponseTime metric.Int64Histogram
@@ -211,6 +213,10 @@ func (stats *Statistics) initMetrics() error {
 	if err != nil {
 		return err
 	}
+	stats.cSessionInfoTrimmed, err = (*meter).Int64UpDownCounter(key("session_info_trimmed"))
+	if err != nil {
+		return err
+	}
 
 	var payloadBuckets []float64
 	for _, r := range [11]float64{0.001, 0.01, 0.05, 0.1, 0.2, 0.4, 0.6, 0.85, 1.0, 1.1, 2} {
@@ -307,6 +313,10 @@ func (stats *Statistics) SessionsOpened() uint64 {
 
 func (stats *Statistics) SessionsClosed() uint64 {
 	return stats.sessionsClosed.Load()
+}
+
+func (stats *Statistics) SessionInfoTrimmed() uint64 {
+	return stats.sessionInfoTrimmed.Load()
 }
 
 func (stats *Statistics) AddEventsEnteredAdd(i uint64) {
@@ -407,6 +417,13 @@ func (stats *Statistics) SessionsClosedAdd(i uint64) {
 	stats.add(stats.cSessionsClosed, i)
 }
 
+// SessionInfoTrimmedAdd counts sessions whose session info was larger than
+// buffer.MaxSessionInfoSize and was trimmed.
+func (stats *Statistics) SessionInfoTrimmedAdd(i uint64) {
+	stats.sessionInfoTrimmed.Add(i)
+	stats.add(stats.cSessionInfoTrimmed, i)
+}
+
 func (stats *Statistics) PayloadSizeRecord(payloadSizeInBytes int64) {
 	if stats.hPayloadSize != nil {
 		stats.hPayloadSize.Record(
@@ -497,8 +514,9 @@ func (stats *Statistics) Export(processingDur time.Duration) *ExportedStatistics
 
 	// log session stats
 	sessionsStats := SessionsStats{
-		sessionsOpened: stats.SessionsOpened(),
-		sessionsClosed: stats.SessionsClosed(),
+		sessionsOpened:     stats.SessionsOpened(),
+		sessionsClosed:     stats.SessionsClosed(),
+		sessionInfoTrimmed: stats.SessionInfoTrimmed(),
 	}
 
 	return &ExportedStatistics{
@@ -674,6 +692,8 @@ type SessionsStats struct {
 	sessionsOpened uint64 `mapstructure:"sessionsOpened"`
 	// sessionsClosed is the number of closed sessions
 	sessionsClosed uint64 `mapstructure:"sessionsClosed"`
+	// sessionInfoTrimmed is the number of sessions whose session info was trimmed
+	sessionInfoTrimmed uint64 `mapstructure:"sessionInfoTrimmed"`
 }
 
 // SessionsOpened is the number of opened sessions
@@ -684,6 +704,13 @@ func (stats SessionsStats) SessionsOpened() uint64 {
 // SessionsClosed is the number of closed sessions
 func (stats SessionsStats) SessionsClosed() uint64 {
 	return stats.sessionsClosed
+}
+
+// SessionInfoTrimmed is the number of sessions whose session info was larger
+// than buffer.MaxSessionInfoSize and was trimmed. Their events are sent with
+// the trimmed session info.
+func (stats SessionsStats) SessionInfoTrimmed() uint64 {
+	return stats.sessionInfoTrimmed
 }
 
 // SessionsActive is the number of active sessions

@@ -225,6 +225,20 @@ func TestSessionsClosed(t *testing.T) {
 	}
 }
 
+func TestSessionInfoTrimmed(t *testing.T) {
+	for _, tt := range tests {
+		t.Run(tt.name, func(*testing.T) {
+			stats, err := NewStatistics(tt.meter, zap.Must(zap.NewDevelopment()))
+			require.Nil(t, err)
+			assert.Equal(t, uint64(0), stats.SessionInfoTrimmed())
+			v := uint64(rand.Int())
+			stats.SessionInfoTrimmedAdd(v)
+			assert.Equal(t, v, stats.SessionInfoTrimmed())
+			assert.Equal(t, v, stats.Export(time.Second).Sessions.SessionInfoTrimmed())
+		})
+	}
+}
+
 func TestPayloadSizeRecord(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(*testing.T) {
@@ -269,6 +283,7 @@ func TestExport(t *testing.T) {
 
 	stats.SessionsOpenedAdd(4000)
 	stats.SessionsClosedAdd(400)
+	stats.SessionInfoTrimmedAdd(40)
 
 	exp := stats.Export(time.Second)
 	assert.Equal(t, &ExportedStatistics{
@@ -298,8 +313,9 @@ func TestExport(t *testing.T) {
 			processingTime:   time.Second,
 		},
 		Sessions: SessionsStats{
-			sessionsOpened: 4000,
-			sessionsClosed: 400,
+			sessionsOpened:     4000,
+			sessionsClosed:     400,
+			sessionInfoTrimmed: 40,
 		},
 	}, exp)
 
@@ -335,6 +351,7 @@ func TestExport(t *testing.T) {
 	assert.Equal(t, exp.Sessions.SessionsOpened(), uint64(4000))
 	assert.Equal(t, exp.Sessions.SessionsClosed(), uint64(400))
 	assert.Equal(t, exp.Sessions.SessionsActive(), uint64(3600))
+	assert.Equal(t, exp.Sessions.SessionInfoTrimmed(), uint64(40))
 }
 
 func TestExportNoTraffic(t *testing.T) {

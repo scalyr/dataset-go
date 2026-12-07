@@ -47,6 +47,7 @@ const (
 	errMsgAlreadyShutDown       = "client is already shut down"
 	errMsgNilConfig             = "config must not be nil"
 	oversizedBundleDroppedMsg   = "Bundle does not fit into an empty buffer, dropping it"
+	sessionInfoTrimmedMsg       = "Session info is too large, sending the session with a trimmed copy"
 	// maxResponseBodySize bounds what apiCall reads: an addEvents response is
 	// a few hundred bytes, and the endpoint (or a proxy in front of it) must
 	// not be able to make the collector buffer an unbounded body.
@@ -93,15 +94,13 @@ func NewEventWithMeta(
 	serverHost string,
 	debug bool,
 ) EventWithMeta {
-	// initialise
-	key := ""
 	info := make(add_events.SessionInfo)
 
 	// adjust server host attribute
 	adjustServerHost(bundle, serverHost)
 
 	// construct Key
-	bundleKey := extractKeyAndUpdateInfo(bundle, groupBy, key, info)
+	bundleKey := extractKeyAndUpdateInfo(bundle, groupBy, info)
 
 	// in debug mode include bundleKey
 	if debug {
@@ -115,55 +114,74 @@ func NewEventWithMeta(
 	}
 }
 
-func extractKeyAndUpdateInfo(bundle *add_events.EventBundle, groupBy []string, key string, info add_events.SessionInfo) string {
-	// construct key and move attributes from attrs to sessionInfo
+// extractKeyAndUpdateInfo returns the session key of the bundle and moves its
+// groupBy attributes into info. Events with the same key share a session and
+// are sent with the session info of the first of them, so two events whose
+// groupBy values differ must never get the same key.
+//
+// The key is the md5 of one part per groupBy attribute, in groupBy order:
+//
+//   - "-" if the attribute is missing
+//   - "s" + byte length + ":" + the value, for a string
+//   - "j" + byte length + ":" + the JSON encoding, for any other value
+//   - "u" for a value that cannot be encoded as JSON
+//
+// Every part says where it ends, and groupBy is the same for every event of a
+// client, so no value can forge the boundary to the next part, and a missing
+// attribute differs from an empty string. Every number type encodes as its
+// JSON number, so 42 and int64(42), which have the same session info, share a
+// key.
+func extractKeyAndUpdateInfo(bundle *add_events.EventBundle, groupBy []string, info add_events.SessionInfo) string {
+	// a typical key fits the stack array, so building it does not allocate
+	var scratch [512]byte
+	enc := scratch[:0]
 	for _, k := range groupBy {
 		val, ok := bundle.Event.Attrs[k]
-		key += k + ":"
-		if ok {
-			key += sessionKeyValue(val)
-
-			// move to session info and remove from attributes
-			info[k] = val
-			delete(bundle.Event.Attrs, k)
+		if !ok {
+			enc = append(enc, '-')
+			continue
 		}
-		key += "___DELIM___"
+		enc = appendSessionKeyValue(enc, val)
+
+		// move to session info and remove from attributes
+		info[k] = val
+		delete(bundle.Event.Attrs, k)
 	}
 
 	// use md5 to shorten the key
-	hash := md5.Sum([]byte(key))
+	hash := md5.Sum(enc)
 	return hex.EncodeToString(hash[:])
 }
 
-// sessionKeyValue encodes a groupBy value for the session key. Strings, by far
-// the common case, are used as they are, as before. Other values used to go
-// through fmt, which recurses forever on a cyclic map or slice. They are now
-// encoded as JSON, which detects cycles, behind a marker so that they cannot
-// collide with a string that looks the same: the string "42" and the number 42
-// have different session info, so they need different sessions. A string that
-// itself starts with the marker gets an extra "S" after it. No other encoding
-// starts with marker+"S", so the encoding stays unambiguous, and every other
-// string keeps the key it had.
-func sessionKeyValue(val interface{}) string {
-	const marker = "___JSON___"
+// appendSessionKeyValue appends the part of one present groupBy value (see
+// extractKeyAndUpdateInfo). Strings, by far the common case, and bools and
+// ints are encoded without encoding/json. Other values go through
+// encoding/json, which, unlike fmt, detects cycles.
+func appendSessionKeyValue(dst []byte, val interface{}) []byte {
 	switch v := val.(type) {
 	case string:
-		if strings.HasPrefix(v, marker) {
-			return marker + "S" + v
-		}
-		return v
+		return appendSessionKeyPart(dst, 's', v)
 	case bool:
-		return marker + strconv.FormatBool(v)
+		return appendSessionKeyPart(dst, 'j', strconv.FormatBool(v))
 	case int:
-		return marker + strconv.Itoa(v)
+		var num [20]byte
+		return appendSessionKeyPart(dst, 'j', strconv.AppendInt(num[:0], int64(v), 10))
 	case int64:
-		return marker + strconv.FormatInt(v, 10)
+		var num [20]byte
+		return appendSessionKeyPart(dst, 'j', strconv.AppendInt(num[:0], v, 10))
 	}
 	ser, err := json.Marshal(val)
 	if err != nil {
-		return marker + "UNENCODABLE"
+		return append(dst, 'u')
 	}
-	return marker + string(ser)
+	return appendSessionKeyPart(dst, 'j', ser)
+}
+
+func appendSessionKeyPart[T string | []byte](dst []byte, kind byte, value T) []byte {
+	dst = append(dst, kind)
+	dst = strconv.AppendInt(dst, int64(len(value)), 10)
+	dst = append(dst, ':')
+	return append(dst, value...)
 }
 
 func adjustServerHost(bundle *add_events.EventBundle, serverHost string) {

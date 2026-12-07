@@ -45,7 +45,7 @@ func BenchmarkExtractKeyAndUpdateInfo(b *testing.B) {
 					attrs[k] = v
 				}
 				info := make(add_events.SessionInfo, n)
-				_ = extractKeyAndUpdateInfo(bundle, groupBy, "", info)
+				_ = extractKeyAndUpdateInfo(bundle, groupBy, info)
 			}
 		})
 	}

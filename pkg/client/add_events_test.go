@@ -161,7 +161,7 @@ func TestNewEventWithMeta(t *testing.T) {
 			name:    "group by unused attribute - 1",
 			groupBy: []string{k4},
 			debug:   false,
-			expKey:  "746ea36093d470e90a9c2fbf07c8ed17",
+			expKey:  keyFromEncoding("-"),
 			expAttrs: add_events.EventAttrs{
 				k1: v1, k2: v2, k3: v3,
 			},
@@ -173,7 +173,7 @@ func TestNewEventWithMeta(t *testing.T) {
 			name:    "group by unused attribute - 2",
 			groupBy: []string{k5},
 			debug:   false,
-			expKey:  "d9b675aac82295ce36dad72278888308",
+			expKey:  keyFromEncoding("-"),
 			expAttrs: add_events.EventAttrs{
 				k1: v1, k2: v2, k3: v3,
 			},
@@ -185,7 +185,7 @@ func TestNewEventWithMeta(t *testing.T) {
 			name:    "group by two attributes - 1",
 			groupBy: []string{k1, k2},
 			debug:   false,
-			expKey:  "4410d57b15f30fb22e92fc3e2338f288",
+			expKey:  keyFromEncoding("s2:v1s2:v2"),
 			expAttrs: add_events.EventAttrs{
 				k3: v3,
 			},
@@ -199,7 +199,7 @@ func TestNewEventWithMeta(t *testing.T) {
 			name:    "group by two attributes - 2",
 			groupBy: []string{k2, k1},
 			debug:   false,
-			expKey:  "ce28b69e77b27f012501095cb343e2ae",
+			expKey:  keyFromEncoding("s2:v2s2:v1"),
 			expAttrs: add_events.EventAttrs{
 				k3: v3,
 			},
