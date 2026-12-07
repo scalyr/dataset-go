@@ -17,9 +17,11 @@
 package client
 
 import (
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -257,4 +259,107 @@ func TestBufferAfterCancelIsDroppedWithoutRequest(t *testing.T) {
 	assert.False(t, shouldReject)
 	// dropped before Shutdown started, so Shutdown does not report it
 	require.NoError(t, client.Shutdown())
+}
+
+// Two sessions against a server that never answers: the first buffer is in
+// flight, the second waits in publishBuffer behind it. At the deadline
+// Shutdown cancels the first request, drops the second buffer without sending
+// it, and reports both.
+func TestShutdownDropsEveryPendingBuffer(t *testing.T) {
+	var requests atomic.Int32
+	seen := make(chan struct{}, 10)
+	server := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		seen <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer server.Close()
+
+	cfg := newDataSetConfig(server.URL, *newBufferSettings(
+		buffer_config.WithMaxLifetime(10*time.Millisecond),
+		buffer_config.WithPurgeOlderThan(time.Hour),
+		buffer_config.WithRetryShutdownTimeout(buffer_config.MinimalRetryShutdownTimeout),
+	), *newDataSetServerHostSettings())
+	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
+	require.NoError(t, err)
+
+	require.NoError(t, client.AddEvents([]*add_events.EventBundle{
+		bundleForHost("host-1", "one"),
+		bundleForHost("host-2", "two"),
+	}))
+	<-seen
+	tick := time.NewTicker(time.Millisecond)
+	defer tick.Stop()
+	wait := time.After(10 * time.Second)
+	for client.statistics.BuffersEnqueued() < 2 {
+		select {
+		case <-tick.C:
+		case <-wait:
+			t.Fatal("the second buffer was not published")
+		}
+	}
+
+	err = shutdownWithin(t, client)
+	stats := client.statistics
+	assert.ErrorContains(t, err, "some buffers were dropped during finishing - 2")
+	assert.Equal(t, uint64(2), stats.BuffersDropped())
+	assert.Equal(t, uint64(2), stats.EventsDropped())
+	assert.Equal(t, uint64(0), stats.EventsProcessed())
+	assert.Equal(t, stats.EventsEnqueued(), stats.EventsProcessed()+stats.EventsDropped()+stats.EventsBroken())
+	assert.Equal(t, stats.BuffersEnqueued(), stats.BuffersProcessed()+stats.BuffersDropped()+stats.BuffersBroken())
+	// the second buffer was dropped without a request
+	assert.Equal(t, int32(1), requests.Load())
+}
+
+// ctxIgnoringTransport blocks every round trip until release is closed,
+// whatever happens to the request's context.
+type ctxIgnoringTransport struct{ seen, release chan struct{} }
+
+func (tr *ctxIgnoringTransport) RoundTrip(_ *http.Request) (*http.Response, error) {
+	tr.seen <- struct{}{}
+	<-tr.release
+	return nil, errors.New("released")
+}
+
+// A caller-supplied transport that ignores the request context cannot make
+// Shutdown hang: it gives up on the sender shortly after the cancel and says
+// so, and the buffer still in flight is reported as not processed.
+func TestShutdownBoundedWhenTransportIgnoresContext(t *testing.T) {
+	tr := &ctxIgnoringTransport{seen: make(chan struct{}, 1), release: make(chan struct{})}
+	release := sync.OnceFunc(func() { close(tr.release) })
+	t.Cleanup(release)
+
+	cfg := newDataSetConfig("https://example.invalid", *newBufferSettings(
+		buffer_config.WithMaxLifetime(10*time.Millisecond),
+		buffer_config.WithPurgeOlderThan(time.Hour),
+		buffer_config.WithRetryShutdownTimeout(buffer_config.MinimalRetryShutdownTimeout),
+	), *newDataSetServerHostSettings())
+	client, err := NewClient(cfg, &http.Client{Transport: tr}, (&logRecorder{}).logger(), nil, nil)
+	require.NoError(t, err)
+
+	require.NoError(t, client.AddEvents([]*add_events.EventBundle{smallBundle("stuck")}))
+	<-tr.seen
+
+	err = shutdownWithin(t, client)
+	require.ErrorIs(t, err, errSenderDidNotStop)
+	assert.ErrorContains(t, err, "not all buffers have been processed - 1")
+	select {
+	case <-client.mainLoopDone:
+		t.Fatal("mainLoop returned although the transport is still blocked")
+	default:
+	}
+
+	// once the transport returns, the sender counts the buffer as dropped
+	// and stops
+	release()
+	select {
+	case <-client.mainLoopDone:
+	case <-time.After(shutdownSlack):
+		t.Fatal("mainLoop did not return after the transport was released")
+	}
+	stats := client.statistics
+	assert.Equal(t, uint64(1), stats.BuffersDropped())
+	assert.Equal(t, uint64(1), stats.EventsDropped())
+	assert.Equal(t, stats.EventsEnqueued(), stats.EventsProcessed()+stats.EventsDropped()+stats.EventsBroken())
 }
