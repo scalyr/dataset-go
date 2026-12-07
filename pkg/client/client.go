@@ -281,7 +281,9 @@ func getServerHost(settings server_host_config.DataSetServerHostSettings) (strin
 // serverHost and logfile are used in the drop-down, so they have to be part of the
 // SessionInfo.
 func adjustGroupByWithSpecialAttributes(cfg *config.DataSetConfig) {
-	groupBy := cfg.BufferSettings.GroupBy
+	// Clip, so that append copies instead of writing into spare capacity of
+	// the caller's slice, which other configs may share.
+	groupBy := slices.Clip(cfg.BufferSettings.GroupBy)
 	if !slices.Contains(groupBy, add_events.AttrLogFile) {
 		groupBy = append(groupBy, add_events.AttrLogFile)
 	}
@@ -331,6 +333,7 @@ func (client *DataSetClient) callServer(buf *buffer.Buffer) {
 	if !buf.HasEvents() {
 		client.Logger.Warn("Buffer is empty, skipping", buf.ZapStats()...)
 		client.statistics.BuffersProcessedAdd(1)
+		return
 	}
 	if client.sendBufferWithRetryPolicy(buf) {
 		client.statistics.BuffersProcessedAdd(1)
@@ -350,6 +353,18 @@ func (client *DataSetClient) sendBufferWithRetryPolicy(buf *buffer.Buffer) bool 
 			// The payload or request could not be built (e.g. no WriteLog
 			// token), so nothing was sent; the error below says why.
 			response = &add_events.AddEventsResponse{}
+		}
+		if errors.Is(err, errCannotCreatePayload) {
+			// retrying cannot help, and it must not put the client into the
+			// error state, which would reject every AddEvents (C5)
+			if retryNum > 0 {
+				// an earlier attempt of this buffer may have started the
+				// error state; nothing is retried any more, so end it as
+				// the backoff.Stop drop below does
+				client.setLastErrorTimestamp(time.Time{})
+			}
+			client.onBufferDrop(buf, HttpErrorCannotProcess, err)
+			return false
 		}
 		client.setLastError(err)
 		lastHttpStatus := uint32(0)
