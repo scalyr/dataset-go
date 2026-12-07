@@ -483,6 +483,10 @@ func (client *DataSetClient) Shutdown() error {
 }
 
 func (client *DataSetClient) shutdown() error {
+	// count drops from here on: a buffer in flight, or one flushed by an
+	// AddEvents still running, can be dropped before the later steps start
+	initialEventsDropped := client.statistics.EventsDropped()
+	initialBuffersDropped := client.statistics.BuffersDropped()
 	client.Logger.Info("Shutting down - BEGIN")
 	// start measuring processing time
 	processingStart := time.Now()
@@ -547,7 +551,6 @@ func (client *DataSetClient) shutdown() error {
 	expBackoff.Reset()
 	retryNum = 0
 	close(client.eventsProcessingDone)
-	initialEventsDropped := client.statistics.EventsDropped()
 	for client.isProcessingEvents() {
 		// log statistics
 		client.logStatistics()
@@ -582,7 +585,6 @@ func (client *DataSetClient) shutdown() error {
 	expBackoff.Reset()
 	retryNum = 0
 	close(client.buffersProcessingDone)
-	initialBuffersDropped := client.statistics.BuffersDropped()
 	for client.isProcessingBuffers() {
 		// log statistics
 		client.logStatistics()
