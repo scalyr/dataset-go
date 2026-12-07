@@ -192,6 +192,10 @@ func TestSessionRejectedEventIsEnqueuedBeforeDropped(t *testing.T) {
 		host := fmt.Sprintf("rejected-%d", i)
 		require.NoError(t, client.AddEvents([]*add_events.EventBundle{bundleForHost(host, host)}))
 	}
+	// the manager goroutine can drop the last ones after AddEvents returned;
+	// Shutdown would report a drop after it started as lost during shutdown
+	require.Eventually(t, func() bool { return client.statistics.EventsDropped() == rejected },
+		10*time.Second, time.Millisecond)
 	require.NoError(t, client.Shutdown())
 
 	assert.Equal(t, int64(0), violations.Load())
