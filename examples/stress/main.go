@@ -190,17 +190,19 @@ func main() {
 		"STRESS - Wait for everything to finish",
 	)
 	for {
-		processed := uint64(0)
-		stats := dataSetClient.Statistics()
-		if stats != nil {
-			processed = stats.Events.Processed()
-		}
+		// dropped and broken events are done too: waiting only for the
+		// processed ones would never end once one is lost. The EvDropped
+		// and EvBroken columns of the log report the loss.
+		events := dataSetClient.Statistics().Events
+		processed := events.Processed()
+		done := processed + events.Dropped() + events.Broken()
 		logger.Info(
 			"Processed events",
 			zap.Uint64("processed", processed),
+			zap.Uint64("done", done),
 			zap.Int("expecting", *eventsCount),
 		)
-		if processed >= uint64(*eventsCount) {
+		if done >= uint64(*eventsCount) {
 			break
 		}
 		time.Sleep(time.Second)

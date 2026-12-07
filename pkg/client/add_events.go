@@ -463,6 +463,18 @@ func (client *DataSetClient) isProcessingEvents() bool {
 
 // isProcessingEvents returns True if there are still some unprocessed events.
 // False otherwise.
+// eventsWaiting is the number of events that are neither processed, dropped
+// nor broken yet
+func (client *DataSetClient) eventsWaiting() uint64 {
+	return client.statistics.Export(0).Events.Waiting()
+}
+
+// buffersWaiting is the number of buffers that are neither processed, dropped
+// nor broken yet
+func (client *DataSetClient) buffersWaiting() uint64 {
+	return client.statistics.Export(0).Buffers.Waiting()
+}
+
 func (client *DataSetClient) isProcessingAddEvents() bool {
 	return client.statistics.AddEventsEntered() > client.statistics.AddEventsExited()
 }
@@ -634,19 +646,21 @@ func (client *DataSetClient) shutdown() error {
 	if client.isProcessingEvents() {
 		lastError = fmt.Errorf(
 			"not all events have been processed - %d",
-			client.statistics.EventsEnqueued()-client.statistics.EventsProcessed(),
+			client.eventsWaiting(),
 		)
 		client.Logger.Error(
 			"Shutting down - not all events have been processed",
 			zap.Uint64("eventsEnqueued", client.statistics.EventsEnqueued()),
 			zap.Uint64("eventsProcessed", client.statistics.EventsProcessed()),
+			zap.Uint64("eventsDropped", client.statistics.EventsDropped()),
+			zap.Uint64("eventsBroken", client.statistics.EventsBroken()),
 		)
 	}
 
 	if client.isProcessingBuffers() {
 		lastError = fmt.Errorf(
 			"not all buffers have been processed - %d",
-			client.statistics.BuffersEnqueued()-client.statistics.BuffersProcessed()-client.statistics.BuffersDropped(),
+			client.buffersWaiting(),
 		)
 		client.Logger.Error(
 			"Shutting down - not all buffers have been processed",
