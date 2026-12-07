@@ -182,3 +182,41 @@ func TestDataSetConfigValidationEmptyEndpoint(t *testing.T) {
 	assert.NotNil(t, err)
 	assert.Equal(t, "endpoint cannot be empty", err.Error())
 }
+
+// An endpoint that net/http cannot send to must fail validation. It used to
+// pass, and every send then failed with a retryable error, so the client
+// rejected all events while it retried.
+func TestDataSetConfigValidationEndpointURL(t *testing.T) {
+	cases := map[string]struct {
+		endpoint string
+		valid    bool
+	}{
+		"https":          {endpoint: "https://app.scalyr.com", valid: true},
+		"http with port": {endpoint: "http://127.0.0.1:8080", valid: true},
+		"trailing slash": {endpoint: "https://app.scalyr.com/", valid: true},
+		"upper case":     {endpoint: "HTTPS://app.scalyr.com", valid: true},
+		"no scheme":      {endpoint: "app.scalyr.com"},
+		"host and port":  {endpoint: "app.scalyr.com:443"},
+		"other scheme":   {endpoint: "ftp://app.scalyr.com"},
+		"no host":        {endpoint: "https://"},
+		"unparsable":     {endpoint: "https://app.scalyr.com:port"},
+		"control char":   {endpoint: "https://app.scalyr.com\n"},
+		"path prefix":    {endpoint: "https://proxy.example.com/dataset", valid: true},
+		"query":          {endpoint: "https://app.scalyr.com?x=1"},
+		"empty query":    {endpoint: "https://app.scalyr.com?"},
+		"fragment":       {endpoint: "https://app.scalyr.com#a"},
+		"port, no host":  {endpoint: "https://:443"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			cfg := NewDefaultDataSetConfig()
+			cfg.Endpoint = tc.endpoint
+			err := cfg.Validate()
+			if tc.valid {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, "endpoint")
+			}
+		})
+	}
+}

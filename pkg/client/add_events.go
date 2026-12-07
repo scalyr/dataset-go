@@ -47,6 +47,10 @@ const (
 	errMsgAlreadyShutDown       = "client is already shut down"
 	errMsgNilConfig             = "config must not be nil"
 	oversizedBundleDroppedMsg   = "Bundle does not fit into an empty buffer, dropping it"
+	// maxResponseBodySize bounds what apiCall reads: an addEvents response is
+	// a few hundred bytes, and the endpoint (or a proxy in front of it) must
+	// not be able to make the collector buffer an unbounded body.
+	maxResponseBodySize = 1 << 20
 )
 
 // errCannotCreatePayload marks a buffer whose payload cannot be built. That
@@ -788,7 +792,10 @@ func (client *DataSetClient) apiCall(req *http.Request, response response.Respon
 		)
 	}
 
-	responseBody, err := io.ReadAll(resp.Body)
+	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodySize+1))
+	if err == nil && len(responseBody) > maxResponseBodySize {
+		err = fmt.Errorf("response is larger than %d bytes", maxResponseBodySize)
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", errMsgUnableToReadResponse, err)
 	}
