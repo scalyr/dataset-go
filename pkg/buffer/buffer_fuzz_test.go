@@ -36,6 +36,10 @@ var fuzzPadSizes = [...]int{1_200_000, 3_100_000, LimitBufferSize + 300_000}
 // maxPayloadSize is the largest request body the addEvents API accepts.
 const maxPayloadSize = 6 * 1024 * 1024
 
+// maxEnvelopeSize bounds the bytes of the request that BufferLengths does not
+// count, besides the session id. It is 32-53 bytes today.
+const maxEnvelopeSize = 128
+
 // fuzzMaxIteration is far above what one iteration needs, even with -race and
 // a 6 MB input: it only separates a slow input from one that never ends.
 const fuzzMaxIteration = 30 * time.Second
@@ -146,10 +150,12 @@ func FuzzAddBundle(f *testing.F) {
 		}
 		payload, err := buf.Payload()
 		require.NoError(t, err)
-		// the buffer accounts for the events and not for the request envelope
-		// around them, so the payload may pass LimitBufferSize by a few bytes;
-		// the margin up to the 6 MB the API accepts covers it
+		// The buffer accounts for the session info, threads, logs and events,
+		// and not for the request envelope around them (the keys, the session
+		// id and the braces), which adds a fixed number of bytes. A drift
+		// between the accounting and the payload shows as more than that.
 		require.Less(t, int(buf.BufferLengths()), LimitBufferSize)
+		require.LessOrEqual(t, len(payload)-int(buf.BufferLengths()), maxEnvelopeSize+len(buf.Session))
 		require.LessOrEqual(t, len(payload), maxPayloadSize)
 		require.True(t, json.Valid(payload), "payload is not valid JSON")
 		require.Less(t, time.Since(start), fuzzMaxIteration)

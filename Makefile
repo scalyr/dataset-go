@@ -149,6 +149,8 @@ stress-test: ## Stress test: every bucket used once, then max congestion
 FUZZ_TARGETS = FuzzAddBundle=./pkg/buffer FuzzAddEventsResponse=./pkg/client FuzzAddEvents=./pkg/client FuzzSessionKey=./pkg/client
 FUZZ ?=
 FUZZTIME ?= 30s
+# go test starts one worker per core by default and FuzzAddBundle with -race needed 5 GB for 10.
+FUZZ_PARALLEL ?= 4
 FUZZ_PKG = $(patsubst $(FUZZ)=%,%,$(filter $(FUZZ)=%,$(FUZZ_TARGETS)))
 
 .PHONY: fuzz
@@ -157,7 +159,7 @@ fuzz: ## Fuzz one target: make fuzz FUZZ=FuzzAddBundle FUZZTIME=30s (see fuzz-ta
 		echo "make fuzz: FUZZ='$(FUZZ)' is not a fuzz target, use one of: $(foreach t,$(FUZZ_TARGETS),$(firstword $(subst =, ,$(t))))" >&2; \
 		exit 2; \
 	fi
-	$(GOCMD) test '$(FUZZ_PKG)' -race -run '^$$' -fuzz '^$(FUZZ)$$' -fuzztime='$(FUZZTIME)'
+	$(GOCMD) test '$(FUZZ_PKG)' -race -run '^$$' -fuzz '^$(FUZZ)$$' -fuzztime='$(FUZZTIME)' -parallel='$(FUZZ_PARALLEL)'
 
 .PHONY: fuzz-targets
 fuzz-targets: ## List the fuzz targets as "Target package" lines (for CI)

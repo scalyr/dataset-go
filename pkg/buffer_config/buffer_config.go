@@ -58,7 +58,8 @@ type DataSetBufferSettings struct {
 	MaxLifetime    time.Duration
 	PurgeOlderThan time.Duration
 	// Deprecated: MaxSize has no effect. A buffer is sent once it holds more
-	// than ShouldSentBufferSize, and a payload never exceeds LimitBufferSize,
+	// than ShouldSentBufferSize, and the events in a payload never exceed
+	// LimitBufferSize (the request envelope adds a few dozen bytes on top),
 	// whatever MaxSize is. It is still validated when it is not 0, so a config
 	// that sets it to an invalid value keeps failing; leave it at 0 or at
 	// the default.

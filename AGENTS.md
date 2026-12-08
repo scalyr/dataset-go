@@ -138,7 +138,7 @@ Run `make help` for the full list. These are the targets that matter:
 | `make lint`                   | Run the pre-commit hooks: Go linters and formatters, shellcheck, actionlint, zizmor, schema checks |
 | `make test-scripts`           | Run the tests for the shell scripts in `scripts/`                           |
 | `make stress-test`            | Stress test the library through `examples/stress` (takes a few minutes)     |
-| `make fuzz FUZZ=FuzzAddBundle FUZZTIME=30s` | Fuzz one target (`make fuzz-targets` lists them) with `-race`; a crash is saved under `testdata/fuzz/` |
+| `make fuzz FUZZ=FuzzAddBundle FUZZTIME=30s` | Fuzz one target (`make fuzz-targets` lists them) with `-race` and `FUZZ_PARALLEL=4` workers (memory grows with them); a crash is saved under `testdata/fuzz/` |
 | `make bench`                  | Run the Go benchmarks once (`BENCH=regexp`, `BENCH_COUNT=n`), under a minute |
 | `make bench-compare BASE=main`| Compare the benchmarks of `BASE` with the working tree using `benchstat`    |
 | `make build-examples`         | Check that every module in `examples/` still builds and passes its tests    |

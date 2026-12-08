@@ -197,7 +197,7 @@ func fuzzBundleOfKind(kind uint8, msg, host string) *add_events.EventBundle {
 
 // FuzzAddEvents sends batches of bundles of odd shapes to a server that
 // accepts everything. AddEvents may reject a bundle, but it must not panic, and
-// every event it accepted must be sent or counted as dropped.
+// the events it accepted must add up: enqueued = processed + dropped + broken.
 func FuzzAddEvents(f *testing.F) {
 	// The regression seeds are files in testdata/fuzz/FuzzAddEvents.
 	f.Add("message", "host", uint8(11), uint8(3), uint8(0))

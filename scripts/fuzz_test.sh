@@ -45,14 +45,51 @@ fi
 
 # --- conformance: every Fuzz function is a listed target, and the reverse -----
 
-found=$(grep -rE --include='*_test.go' '^func Fuzz[A-Za-z0-9_]*\(' pkg internal 2>/dev/null |
-  sed -E 's#^(.*)/[^/]*_test\.go:func (Fuzz[A-Za-z0-9_]*)\(.*#\2 ./\1#' | sort)
-listed=$(sort <<<"${targets}")
-if [[ -n "${found}" && "${found}" == "${listed}" ]]; then
+# fuzz_funcs ROOT : "Func ./dir" lines for the Fuzz functions in ROOT/pkg and ROOT/internal
+fuzz_funcs() {
+  (cd "$1" && grep -rE --include='*_test.go' '^func Fuzz[A-Za-z0-9_]*\(' pkg internal 2>/dev/null |
+    sed -E 's#^(.*)/[^/]*_test\.go:func (Fuzz[A-Za-z0-9_]*)\(.*#\2 ./\1#' | sort)
+}
+
+# matches ROOT LISTED : succeeds when the Fuzz functions of ROOT are exactly LISTED
+matches() {
+  local found
+  found=$(fuzz_funcs "$1")
+  [[ -n "${found}" && "${found}" == "$(sort <<<"$2")" ]]
+}
+
+if matches "${root}" "${targets}"; then
   pass "the Fuzz functions in the repo are exactly the targets in the Makefile"
 else
   fail "the Fuzz functions in the repo are exactly the targets in the Makefile" \
-    "$(diff <(echo "${found}") <(echo "${listed}") | tr '\n' ';')"
+    "$(diff <(fuzz_funcs "${root}") <(sort <<<"${targets}") | tr '\n' ';')"
+fi
+
+# the check itself: a fixture tree with two Fuzz functions
+fixture=$(mktemp -d)
+trap 'rm -rf "${fixture}"' EXIT
+mkdir -p "${fixture}/pkg/a" "${fixture}/pkg/b"
+printf 'package a\n\nfunc FuzzOne(f *testing.F) {}\n' >"${fixture}/pkg/a/one_test.go"
+printf 'package b\n\nfunc FuzzTwo(f *testing.F) {}\n' >"${fixture}/pkg/b/two_test.go"
+if matches "${fixture}" $'FuzzOne ./pkg/a\nFuzzTwo ./pkg/b'; then
+  pass "the check passes when the list matches the Fuzz functions"
+else
+  fail "the check passes when the list matches the Fuzz functions"
+fi
+if ! matches "${fixture}" "FuzzOne ./pkg/a"; then
+  pass "the check fails when a Fuzz function is missing from the list"
+else
+  fail "the check fails when a Fuzz function is missing from the list"
+fi
+if ! matches "${fixture}" $'FuzzOne ./pkg/a\nFuzzTwo ./pkg/b\nFuzzGone ./pkg/c'; then
+  pass "the check fails when the list names a Fuzz function that does not exist"
+else
+  fail "the check fails when the list names a Fuzz function that does not exist"
+fi
+if ! matches "${fixture}" $'FuzzOne ./pkg/a\nFuzzTwo ./pkg/a'; then
+  pass "the check fails when a target maps to the wrong package"
+else
+  fail "the check fails when a target maps to the wrong package"
 fi
 
 # every target the fuzzer can find a crash in has somewhere to keep it
@@ -112,7 +149,9 @@ expect_cmd() {
 }
 expect_cmd "a target runs only itself in its own package" "FUZZ=FuzzAddBundle" "go test './pkg/buffer' -race -run '^\$' -fuzz '^FuzzAddBundle\$' -fuzztime='30s'"
 expect_cmd "a target of the client package maps to it" "FUZZ=FuzzAddEvents" "go test './pkg/client' -race -run '^\$' -fuzz '^FuzzAddEvents\$'"
-expect_cmd "FuzzAddEvents does not select FuzzAddEventsResponse" "FUZZ=FuzzAddEventsResponse" "-fuzz '^FuzzAddEventsResponse\$'"
+expect_cmd "FuzzAddEventsResponse is selected by its own anchored name" "FUZZ=FuzzAddEventsResponse" "-fuzz '^FuzzAddEventsResponse\$'"
+expect_cmd "FUZZ_PARALLEL defaults to 4 workers" "FUZZ=FuzzAddBundle" "-parallel='4'"
+expect_cmd "FUZZ_PARALLEL reaches go test" "FUZZ=FuzzAddBundle FUZZ_PARALLEL=2" "-parallel='2'"
 expect_cmd "FUZZTIME reaches go test" "FUZZ=FuzzAddBundle FUZZTIME=7s" "-fuzztime='7s'"
 
 # make help lists the targets (a `##` description)
