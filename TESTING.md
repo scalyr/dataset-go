@@ -29,10 +29,16 @@ buffer's own count, and that enqueued = processed + dropped + broken for the eve
 Inputs of megabytes (the escaped-key trimming bug needed about 6 MB) are built in the harness from a small seed.
 
 The `Fuzz` workflow (`.github/workflows/fuzz.yaml`) explores every target of `make fuzz-targets` for 10 minutes each
-night at 02:00 UTC, one job per target, so a new `Fuzz` function is picked up without editing the workflow. It has no
+night at 02:00 UTC (only when something changed, see below), one job per target, so a new `Fuzz` function is picked up without editing the workflow. It has no
 `pull_request` or `push` trigger, so a new finding cannot fail an unrelated PR or block Dependabot. A failed run is
 reported in `#eng-dataset-o11y` (as the secrets scan is) and is visible in the Actions tab. Start one by hand with
 `gh workflow run fuzz.yaml -f fuzztime=2m` (a duration like `90s`, `10m` or `1h`; a job is cut off after 60 minutes).
+
+A scheduled run is skipped, and ends green, when no file that can change a fuzz result (`pkg/`, which includes the
+corpus, `internal/`, `go.mod`, `go.sum`, the `Makefile`, `scripts/fuzz*` and the workflow) differs from the commit of
+the last successful scheduled run (`scripts/fuzz-changed.sh`). Docs and other workflows do not count. A run that failed
+is not a baseline, so an unfixed crash is fuzzed and reported again each night until the fix lands. A manual run always
+fuzzes, so force one with `gh workflow run fuzz.yaml -f fuzztime=2m`.
 
 When a leg fails, its job summary lists the crashing inputs and the `go test` command that reproduces them, and the
 artifact `fuzz-crashers-<Target>` holds the files. To turn a crasher into a seed: download the artifact into the repo

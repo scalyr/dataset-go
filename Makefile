@@ -83,6 +83,7 @@ test-scripts: ## Test the shell scripts in scripts/
 	./scripts/bench-compare_test.sh
 	./scripts/fuzz_test.sh
 	./scripts/fuzz-ci_test.sh
+	./scripts/fuzz-changed_test.sh
 
 .PHONY: build
 build:

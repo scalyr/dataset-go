@@ -6,6 +6,10 @@ name: Fuzz
 # fail an unrelated PR and block the Dependabot merges (AGENTS.md). The seeds
 # still run on every PR as ordinary tests in the Unit Tests workflow.
 #
+# A scheduled run is skipped (and ends green) when nothing that can change a
+# fuzz result differs from the last successful scheduled run, see
+# scripts/fuzz-changed.sh. A manual run always fuzzes.
+#
 # Not a required check, so it needs no merge_group trigger. Run it by hand with
 #   gh workflow run fuzz.yaml -f fuzztime=2m
 on:
@@ -36,10 +40,12 @@ jobs:
     outputs:
       primary: ${{ steps.read.outputs.primary }}
       matrix: ${{ steps.targets.outputs.matrix }}
+      changed: ${{ steps.changes.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0  # the last successful run's commit has to be in the clone
       - id: read
         shell: bash  # adds -o pipefail, so a script failure is not masked by tee
         run: ./scripts/go-versions.sh | tee -a "$GITHUB_OUTPUT"
@@ -48,6 +54,25 @@ jobs:
       - id: targets
         shell: bash  # adds -o pipefail, so a failing make is not masked by the pipe
         run: echo "matrix=$(make -s fuzz-targets | ./scripts/fuzz-ci.sh matrix)" | tee -a "$GITHUB_OUTPUT"
+      # A scheduled run fuzzes only when the code, the corpus or the fuzz setup
+      # differs from the last successful scheduled run, see the script's header.
+      # A manual run always fuzzes. A skipped run still ends green.
+      - id: changes
+        shell: bash  # adds -o pipefail
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: ./scripts/fuzz-changed.sh | tee -a "$GITHUB_OUTPUT"
+      - name: Summarise the decision
+        env:
+          CHANGED: ${{ steps.changes.outputs.changed }}
+          REASON: ${{ steps.changes.outputs.reason }}
+        run: |
+          if [[ "${CHANGED}" == "true" ]]; then
+            echo "Fuzzing: ${REASON}" >>"$GITHUB_STEP_SUMMARY"
+          else
+            echo "Skipped: ${REASON}" >>"$GITHUB_STEP_SUMMARY"
+          fi
       # Inputs reach the shell only through env, never inside `run:`.
       - name: Check the fuzz time
         env:
@@ -61,6 +86,7 @@ jobs:
   fuzz:
     name: Fuzz ${{ matrix.target }}
     needs: [versions]
+    if: needs.versions.outputs.changed == 'true'
     runs-on: ubuntu-latest
     # The default 10m plus the build and the final minimisation. A manual run
     # with a fuzztime near an hour is cut off by this limit.
