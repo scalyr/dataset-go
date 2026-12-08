@@ -348,7 +348,11 @@ func (buffer *Buffer) trimEvent(event *add_events.Event) *add_events.Event {
 	remaining := LimitBufferSize - buffer.usedBytes()
 
 	newEvent := event.CloneWithoutAttrs()
-	eventSer, _ := json.Marshal(*newEvent)
+	eventSer, err := json.Marshal(*newEvent)
+	if err != nil {
+		// Cannot happen: AddBundle already marshalled the full event.
+		return nil
+	}
 	remaining -= len(eventSer)
 	if remaining < 0 {
 		// we have messed up, we should have reduced log or thread :/

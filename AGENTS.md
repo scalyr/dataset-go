@@ -181,6 +181,9 @@ it. The rules:
 - New files start with the Apache 2.0 license header used throughout the repo.
 - Formatting and linting are enforced by `.pre-commit-config.yaml` (gofumpt, goimports) and
   `.golangci.yml`. Run `make lint` and do not hand-format.
+  `.golangci.yml` also fails the build on `panic`, `os.Exit`, `log.Fatal*`/`log.Panic*` (also the `*log.Logger` methods) and zap `Fatal`/`Panic`/`DPanic` in
+  non-test code, on unchecked type assertions and on ignored `json.Marshal` errors, because a crash here takes down
+  the collector process. Return an error or drop and count the data instead.
 - Commits use Conventional Commits with the Jira key, e.g. `fix(client): [DPDV-20058] drop oversized
   bundles instead of exiting`. PRs follow `.github/pull_request_template.md`.
 - `examples/*` are separate Go modules that `replace` the root module with `../..`. If you change a
