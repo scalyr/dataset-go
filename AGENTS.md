@@ -179,6 +179,13 @@ it. The rules:
   shows the crashing inputs and the reproduce command, and the artifact `fuzz-crashers-<Target>` holds the files:
   `gh run download <run-id> -n fuzz-crashers-<Target>` from the repo root puts them in `pkg/*/testdata/fuzz/<Target>/`,
   then fix the bug and commit them (see TESTING.md -> Fuzz targets).
+- Tests must not leak goroutines: `pkg/client`, `pkg/session_manager`, `pkg/statistics`,
+  `pkg/api/request` and `internal/dummyserver` call `testleak.VerifyTestMain` (`internal/testleak`, built on `go.uber.org/goleak`)
+  from a `TestMain`, and fail with the stack of every goroutine still running after the last test. Fix the
+  test (shut the client or manager down, see `shutdownAtEnd` (`pkg/client`) and `stopOnCleanup` (`pkg/session_manager`)) or the library. Pass
+  `goleak.IgnoreTopFunction(...)` to `testleak.VerifyTestMain` only for a goroutine of a third-party
+  package that cannot be stopped, with a comment giving the reason. A new package that starts goroutines
+  gets a `TestMain` too.
 - Script changes need a test in `scripts/*_test.sh`. Those tests run offline with fixture trees and
   fake binaries on `PATH`. Copy the existing ones.
 

@@ -41,6 +41,7 @@ func TestCallServerSkipsEmptyBuffer(t *testing.T) {
 	cfg := newDataSetConfig(server.URL, *newBufferSettings(), *newDataSetServerHostSettings())
 	sc, err := NewClient(cfg, &http.Client{}, zap.NewNop(), nil, nil)
 	require.NoError(t, err)
+	shutdownAtEnd(t, sc)
 
 	buf := sc.newBufferForEvents("session", &add_events.SessionInfo{})
 	require.False(t, buf.HasEvents())

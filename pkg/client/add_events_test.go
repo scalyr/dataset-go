@@ -814,7 +814,9 @@ func TestAddEventsWithBufferSweeper(t *testing.T) {
 
 	const NumEvents = 10
 
+	senderDone := make(chan struct{})
 	go func(n int) {
+		defer close(senderDone)
 		for i := 0; i < n; i++ {
 			event := &add_events.Event{Thread: "5", Sev: 3, Ts: "0", Attrs: map[string]interface{}{"value": fmt.Sprintf("val-%d", i)}}
 			eventBundle := &add_events.EventBundle{Event: event, Thread: &add_events.Thread{Id: "5", Name: "fred"}}
@@ -828,6 +830,10 @@ func TestAddEventsWithBufferSweeper(t *testing.T) {
 	time.Sleep(NumEvents * 4 * sentDelay)
 
 	assert.GreaterOrEqual(t, attempt.Load(), int32(4))
+
+	// the sender calls AddEvents, which must not run after Shutdown
+	<-senderDone
+	require.NoError(t, sc.Shutdown())
 }
 
 func TestAddEventsDoNotRetryForever(t *testing.T) {
@@ -954,6 +960,8 @@ func TestAddEventsAreNotRejectedOncePreviousReqRetriesMaxLifetimeExpired(t *test
 	err = client.AddEvents([]*add_events.EventBundle{eventBundle1})
 	// THEN event is not rejected
 	assert.Nil(t, err)
+
+	require.NoError(t, client.Shutdown())
 }
 
 func TestAddEventsAreRejectedOncePreviousReqRetriesMaxLifetimeNotExpired(t *testing.T) {
@@ -985,6 +993,9 @@ func TestAddEventsAreRejectedOncePreviousReqRetriesMaxLifetimeNotExpired(t *test
 	// THEN event is rejected
 	assert.NotNil(t, err)
 	assert.Errorf(t, err, "AddEvents - reject batch: rejecting - Last HTTP request contains an error: failed to handle previous request")
+
+	// Shutdown reports the error that the test set as the last one
+	assert.Error(t, client.Shutdown())
 }
 
 func TestAddEventsServerHostLogic(t *testing.T) {

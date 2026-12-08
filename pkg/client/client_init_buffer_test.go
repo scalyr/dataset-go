@@ -46,6 +46,7 @@ func TestInitBufferWithUnserialisableSessionInfo(t *testing.T) {
 			cfg := newDataSetConfig("https://example.com", *newBufferSettings(), *newDataSetServerHostSettings())
 			client, err := NewClient(cfg, &http.Client{}, logs.logger(), nil, nil)
 			require.NoError(t, err)
+			shutdownAtEnd(t, client)
 
 			buf := buffer.NewEmptyBuffer("session", "token")
 			client.initBuffer(buf, &info)
@@ -73,6 +74,7 @@ func TestInitBufferWithValidSessionInfo(t *testing.T) {
 	cfg := newDataSetConfig("https://example.com", *newBufferSettings(), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
 	require.NoError(t, err)
+	shutdownAtEnd(t, client)
 
 	info := add_events.SessionInfo{"serverHost": "h"}
 	buf := buffer.NewEmptyBuffer("session", "token")
