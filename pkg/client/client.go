@@ -17,6 +17,7 @@
 package client
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -111,6 +112,18 @@ type DataSetClient struct {
 
 	bufferSendingSema chan struct{}
 	bufferChannel     chan *buffer.Buffer
+	// mainLoopDone is closed when mainLoop returns, after it has handled the
+	// last buffer
+	mainLoopDone chan struct{}
+
+	// sendCtx is the context of every request, and the backoff and
+	// Retry-After sleeps wait on it. Shutdown cancels it at its deadline, so
+	// that no request outlives Shutdown: a sender that waits on a server that
+	// never answers, or sleeps until a retry, would otherwise keep running,
+	// and send, after Shutdown returned. A buffer the sender has once it is
+	// cancelled is dropped and counted.
+	sendCtx    context.Context
+	cancelSend context.CancelFunc
 
 	// sessionRejectedWarnAt is when the last "too many sessions" warning was
 	// logged, as nanoseconds of sessionClock
@@ -209,6 +222,7 @@ func NewClient(
 		return nil, fmt.Errorf("it was not possible to create statistics: %w", err)
 	}
 
+	sendCtx, cancelSend := context.WithCancel(context.Background())
 	dataClient := &DataSetClient{
 		Id:                   id,
 		Config:               cfg,
@@ -232,6 +246,10 @@ func NewClient(
 
 		bufferSendingSema: make(chan struct{}, cfg.BufferSettings.MaxParallelOutgoing),
 		bufferChannel:     make(chan *buffer.Buffer),
+		mainLoopDone:      make(chan struct{}),
+
+		sendCtx:    sendCtx,
+		cancelSend: cancelSend,
 	}
 
 	createdAt := time.Now()
@@ -324,9 +342,12 @@ func (client *DataSetClient) callServer(buf *buffer.Buffer) {
 	client.bufferSendingSema <- struct{}{}
 	defer func() { <-client.bufferSendingSema }() // release token
 
-	// sleep until retry time
+	// sleep until retry time, unless Shutdown cancels the sleep, in which
+	// case sendBufferWithRetryPolicy drops the buffer
 	for client.RetryAfter().After(time.Now()) {
-		client.sleep(client.RetryAfter(), buf)
+		if !client.sleep(client.RetryAfter(), buf) {
+			break
+		}
 	}
 	if !buf.HasEvents() {
 		client.Logger.Warn("Buffer is empty, skipping", buf.ZapStats()...)
@@ -346,7 +367,18 @@ func (client *DataSetClient) sendBufferWithRetryPolicy(buf *buffer.Buffer) bool 
 	expBackoff.Reset()
 	retryNum := int64(0)
 	for {
+		if client.sendCtx.Err() != nil {
+			// Shutdown has reached its deadline: do not even build the payload
+			client.onBufferDrop(buf, client.LastHttpStatus.Load(), errShutdownDeadline)
+			return false
+		}
 		response, payloadLen, err := client.sendAddEventsBuffer(buf)
+		if err != nil && client.sendCtx.Err() != nil {
+			// Shutdown cancelled the request. That says nothing about the
+			// server, so it neither sets the last error nor the error state.
+			client.onBufferDrop(buf, client.LastHttpStatus.Load(), fmt.Errorf("%w: %w", errShutdownDeadline, err))
+			return false
+		}
 		if response == nil {
 			// The payload or request could not be built (e.g. no WriteLog
 			// token), so nothing was sent; the error below says why.
@@ -437,7 +469,10 @@ func (client *DataSetClient) sendBufferWithRetryPolicy(buf *buffer.Buffer) bool 
 				client.setRetryAfter(retryAfter)
 			}
 
-			client.sleep(retryAfter, buf)
+			if !client.sleep(retryAfter, buf) {
+				client.onBufferDrop(buf, lastHttpStatus, fmt.Errorf("%w: %w", errShutdownDeadline, err))
+				return false
+			}
 		} else {
 			err = fmt.Errorf("non recoverable error %w", err)
 			client.onBufferDrop(buf, lastHttpStatus, err)
@@ -462,6 +497,7 @@ func (client *DataSetClient) statisticsSweeper() {
 }
 
 func (client *DataSetClient) mainLoop() {
+	defer close(client.mainLoopDone)
 	statsTicker := time.NewTicker(30 * time.Second)
 	defer statsTicker.Stop()
 	for {
@@ -665,8 +701,9 @@ func (client *DataSetClient) getRetryAfter(response *http.Response, def time.Dur
 	return time.Now().Add(def), false
 }
 
-// TODO move this function outside of DataSetClient to not misunderstand that shared client is sleeping. It each go routine which is sleeping.
-func (client *DataSetClient) sleep(retryAfter time.Time, buffer *buffer.Buffer) {
+// sleep waits until retryAfter on the sending goroutine. It returns false,
+// at once, when Shutdown cancels sendCtx before then.
+func (client *DataSetClient) sleep(retryAfter time.Time, buffer *buffer.Buffer) bool {
 	// truncate current time to wait a little bit longer
 	sleepFor := retryAfter.Sub(time.Now().Truncate(time.Second))
 	client.Logger.Info(
@@ -675,7 +712,17 @@ func (client *DataSetClient) sleep(retryAfter time.Time, buffer *buffer.Buffer) 
 		zap.String("bufferSession", buffer.Session),
 		zap.String("bufferUuid", buffer.Id.String()),
 	)
-	time.Sleep(sleepFor)
+	if sleepFor <= 0 {
+		return client.sendCtx.Err() == nil
+	}
+	timer := time.NewTimer(sleepFor)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return true
+	case <-client.sendCtx.Done():
+		return false
+	}
 }
 
 func (client *DataSetClient) LastError() error {

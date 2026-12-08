@@ -3,7 +3,9 @@ package request
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 
@@ -36,6 +38,9 @@ type ApiRequest struct {
 	apiKey        string
 	supportedKeys []string
 	err           error
+	// ctx is the context of the request HttpRequest builds; nil means
+	// context.Background
+	ctx context.Context
 }
 
 func NewApiRequest(requestType string, uri string) *ApiRequest {
@@ -115,6 +120,18 @@ func (r *ApiRequest) WithUserAgent(userAgent string) *ApiRequest {
 	return r
 }
 
+// WithContext sets the context of the request, so that cancelling ctx aborts
+// it. Without it the request uses context.Background. A nil ctx makes
+// HttpRequest fail.
+func (r *ApiRequest) WithContext(ctx context.Context) *ApiRequest {
+	if ctx == nil {
+		r.err = errors.New("request context must not be nil")
+		return r
+	}
+	r.ctx = ctx
+	return r
+}
+
 func (r *ApiRequest) emptyRequest() *ApiRequest {
 	return r.jsonRequest(TokenSetter(&AuthParams{}))
 }
@@ -144,7 +161,11 @@ func (r *ApiRequest) HttpRequest() (*http.Request, error) {
 		return nil, r.err
 	}
 
-	req, err := http.NewRequest(r.httpMethod, r.uri, &buf)
+	ctx := r.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, r.httpMethod, r.uri, &buf)
 	if err != nil {
 		r.err = fmt.Errorf("failed to create NewApiRequest: %w", err)
 		return nil, r.err

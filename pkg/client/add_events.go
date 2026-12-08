@@ -51,11 +51,24 @@ const (
 	// a few hundred bytes, and the endpoint (or a proxy in front of it) must
 	// not be able to make the collector buffer an unbounded body.
 	maxResponseBodySize = 1 << 20
+
+	// senderStopTimeout is how long Shutdown waits for the sender after it
+	// cancelled its requests, on top of RetryShutdownTimeout.
+	senderStopTimeout = 2 * time.Second
 )
 
 // errCannotCreatePayload marks a buffer whose payload cannot be built. That
 // fails the same way on every attempt and says nothing about the server.
 var errCannotCreatePayload = errors.New("cannot create payload")
+
+// errShutdownDeadline marks a buffer dropped because Shutdown reached its
+// deadline before the buffer was sent.
+var errShutdownDeadline = errors.New("shutdown deadline reached")
+
+// errSenderDidNotStop is returned by Shutdown when the sender is still in a
+// request senderStopTimeout after the cancel: the transport of the caller's
+// http.Client does not honour the request context.
+var errSenderDidNotStop = errors.New("the sender did not stop after its requests were cancelled")
 
 /*
 Wrapper around: https://app.scalyr.com/help/api#addEvents
@@ -480,10 +493,25 @@ func (client *DataSetClient) isProcessingAddEvents() bool {
 }
 
 // Shutdown takes care of shutdown of client. It does following steps
-// - stops processing of new events,
-// - tries (till 50% of shutdownMaxTimeout) to finish processing of all the incoming events
-// - tries (till 80% of shutdownMaxTimeout) to process (add into buffers) all the events,
-// - tries (till 100% of shutdownMaxTimeout) to send processed events (buffers) into DataSet
+//   - stops processing of new events,
+//   - tries (till 50% of shutdownMaxTimeout) to finish processing of all the incoming events
+//   - tries (till 80% of shutdownMaxTimeout) to process (add into buffers) all the events,
+//   - tries (till 100% of shutdownMaxTimeout) to send processed events (buffers) into DataSet,
+//   - then cancels the requests still in flight and the retries still waiting,
+//     drops the buffers that were not sent, and counts them and their events
+//     as dropped.
+//
+// When Shutdown returns, no request of the client is running any more (unless
+// the transport ignores the request context, see below), and none will start.
+// The error reports what was dropped. A request cancelled
+// after the server accepted it, but before its response was read, also counts
+// as dropped: the client cannot tell whether the server kept it.
+//
+// The cancel ends a request at once only if the transport of the http.Client
+// honours the request context, as http.Transport does. If it does not,
+// Shutdown waits for the sender at most two more seconds, then returns an
+// error that says the sender did not stop; that request may still finish
+// after Shutdown has returned.
 //
 // It is safe to call Shutdown more than once, also concurrently. Only the first
 // call shuts down. Every other call logs a warning, waits until the first call
@@ -633,14 +661,38 @@ func (client *DataSetClient) shutdown() error {
 
 	// End the sessions, so their goroutines return. Once none of them can
 	// publish another buffer, close bufferChannel, so mainLoop returns after
-	// sending what is left. Do not wait for that here: a retried request can
-	// take longer than the shutdown timeout allows.
+	// sending what is left. What is left may still be sent until the
+	// deadline. Then cancel sendCtx: mainLoop drops the buffers it has not
+	// sent, and returns at once, so waiting for it is bounded.
 	client.sessionsClosed.Store(true)
 	client.sessionManager.Close()
 	go func() {
 		client.sessionManager.Wait()
 		close(client.bufferChannel)
 	}()
+	deadline := time.NewTimer(time.Until(expFinishTime))
+	select {
+	case <-client.mainLoopDone:
+	case <-deadline.C:
+	}
+	deadline.Stop()
+	client.cancelSend()
+	// The cancel ends the request at once only if the transport honours the
+	// request context. A caller's RoundTripper may not, and Shutdown must not
+	// hang on it: give up on the sender after a short wait. The buffer it is
+	// sending is then reported below as not processed.
+	senderStopped := true
+	stopTimer := time.NewTimer(senderStopTimeout)
+	select {
+	case <-client.mainLoopDone:
+	case <-stopTimer.C:
+		senderStopped = false
+		client.Logger.Error(
+			"Shutting down - "+errSenderDidNotStop.Error(),
+			zap.Duration("senderStopTimeout", senderStopTimeout),
+		)
+	}
+	stopTimer.Stop()
 
 	// construct error messages
 	if client.isProcessingEvents() {
@@ -695,6 +747,10 @@ func (client *DataSetClient) shutdown() error {
 		)
 	}
 
+	if !senderStopped {
+		lastError = errors.Join(errSenderDidNotStop, lastError)
+	}
+
 	// print final statistics
 	client.logStatistics()
 
@@ -710,7 +766,8 @@ func (client *DataSetClient) shutdown() error {
 			zap.Duration("retryShutdownTimeout", retryShutdownTimeout),
 			zap.Duration("elapsedTime", time.Since(processingStart)),
 		)
-		if client.LastError() == nil {
+		// a sender that did not stop matters more than the last request's error
+		if client.LastError() == nil || !senderStopped {
 			return lastError
 		}
 	}
@@ -738,7 +795,7 @@ func (client *DataSetClient) sendAddEventsBuffer(buf *buffer.Buffer) (*add_event
 
 	httpRequest, err := request.NewApiRequest(
 		http.MethodPost, client.addEventsEndpointUrl,
-	).WithWriteLog(client.Config.Tokens).WithPayload(payload).WithUserAgent(client.userAgent).HttpRequest()
+	).WithWriteLog(client.Config.Tokens).WithPayload(payload).WithUserAgent(client.userAgent).WithContext(client.sendCtx).HttpRequest()
 	if err != nil {
 		return nil, len(payload), fmt.Errorf("cannot create request: %w", err)
 	}
