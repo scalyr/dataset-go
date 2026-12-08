@@ -49,6 +49,8 @@ type gateServer struct {
 	arrived     chan string // the session of every request, when it arrives
 	release     chan struct{}
 	releaseOnce sync.Once
+	// free is how many of the first requests are answered at once
+	free atomic.Int32
 
 	mu            sync.Mutex
 	inFlight      int
@@ -85,9 +87,11 @@ func (gs *gateServer) handle(w http.ResponseWriter, r *http.Request) {
 	gs.mu.Unlock()
 	gs.arrived <- session
 
-	select {
-	case <-gs.release:
-	case <-r.Context().Done():
+	if gs.free.Add(-1) < 0 {
+		select {
+		case <-gs.release:
+		case <-r.Context().Done():
+		}
 	}
 
 	gs.mu.Lock()
@@ -182,6 +186,9 @@ func sessionEvents(sessions int, message string) []*add_events.EventBundle {
 
 func assertCounted(t *testing.T, client *DataSetClient) {
 	t.Helper()
+	client.sendGatesMu.Lock()
+	assert.Empty(t, client.sendGates, "a session gate outlived its buffers")
+	client.sendGatesMu.Unlock()
 	stats := client.statistics
 	assert.Equal(t, stats.EventsEnqueued(), stats.EventsProcessed()+stats.EventsDropped()+stats.EventsBroken())
 	assert.Equal(t, stats.BuffersEnqueued(), stats.BuffersProcessed()+stats.BuffersDropped()+stats.BuffersBroken())
@@ -305,24 +312,54 @@ func TestMaxParallelOutgoingShutdownWithHangingServer(t *testing.T) {
 	assert.Zero(t, reused)
 }
 
-// A session is not purged while its buffer is in flight: a new session with
-// the same key would then send while the old one still does (D1).
-func TestSessionIsNotPurgedWhileItsBufferIsInFlight(t *testing.T) {
+// An event can reach a session after it decided to purge: a Pub the session
+// manager had already started is drained, and its buffer is sent after the
+// session goroutine has returned. The next event for the key opens a new
+// session, which must not send while that buffer is still in flight (D1).
+func TestSessionReopenedAfterPurgeWaitsForTheDrainedBuffer(t *testing.T) {
 	server := newGateServer(t)
+	server.free.Store(1) // the first buffer is answered, later ones are held
 	client := parallelClient(t, server.URL, 4, buffer_config.WithPurgeOlderThan(60*time.Millisecond))
-	var purged atomic.Int32
-	client.beforePurgeHook = func(string) { purged.Add(1) }
 
-	require.NoError(t, client.AddEvents(sessionEvents(1, "purge")))
-	server.waitArrivals(t, 1)
-	// several purge periods pass while the request is held
-	server.assertNoArrival(t, "nothing else to send")
-	assert.Zero(t, purged.Load(), "the session was purged while its buffer was in flight")
+	var (
+		once      sync.Once
+		racingErr = make(chan error, 1)
+		baseline  atomic.Uint64
+	)
+	client.beforePurgeHook = func(string) {
+		once.Do(func() {
+			if !pollUntil(t, 10*time.Second, func() bool { return baseline.Load() > 0 }) {
+				t.Error("the first AddEvents did not return")
+				return
+			}
+			enqueued := baseline.Load()
+			go func() { racingErr <- client.AddEvents(sessionEvents(1, "during purge")) }()
+			// counted only after the session manager has taken the Pub
+			if !pollUntil(t, 10*time.Second, func() bool {
+				return client.statistics.EventsEnqueued() > enqueued
+			}) {
+				t.Error("the racing AddEvents never reached the session manager")
+			}
+		})
+	}
+
+	require.NoError(t, client.AddEvents(sessionEvents(1, "before purge")))
+	baseline.Store(client.statistics.EventsEnqueued())
+	// "before purge" is answered, the drained "during purge" is held
+	server.waitArrivals(t, 2)
+	require.NoError(t, <-racingErr)
+
+	require.NoError(t, client.AddEvents(sessionEvents(1, "after purge")))
+	server.assertNoArrival(t, "the reopened session sent while the drained buffer was in flight")
 
 	server.open()
-	waitFor(t, "the idle session was never purged", 10*time.Second, func() bool { return purged.Load() == 1 })
+	server.waitArrivals(t, 1)
 	require.NoError(t, client.Shutdown())
-	assert.Equal(t, uint64(1), client.statistics.EventsProcessed())
+
+	_, reused, requests := server.stats()
+	assert.Zero(t, reused, "the session had two requests in flight")
+	assert.Equal(t, 3, requests)
+	assert.Equal(t, uint64(3), client.statistics.EventsProcessed())
 	assertCounted(t, client)
 }
 
@@ -332,4 +369,116 @@ func uniq(values []string) map[string]struct{} {
 		set[v] = struct{}{}
 	}
 	return set
+}
+
+// A gate is free again once its buffer is released, and the map holds only
+// sessions with a buffer in flight or waiting.
+func TestSendGate(t *testing.T) {
+	client := &DataSetClient{sendGates: map[string]*sendGate{}}
+
+	held := client.acquireSendGate("a")
+	assert.Nil(t, client.tryAcquireSendGate("a"), "the slot of a is taken")
+	other := client.tryAcquireSendGate("b")
+	require.NotNil(t, other, "sessions do not share a gate")
+	assert.Len(t, client.sendGates, 2)
+
+	waited := make(chan *sendGate)
+	go func() { waited <- client.acquireSendGate("a") }()
+	select {
+	case <-waited:
+		t.Fatal("acquired the slot of a while it was held")
+	case <-time.After(noMoreWithin):
+	}
+	client.releaseSendGate(held)
+	next := <-waited
+	assert.Same(t, held, next, "the waiter used the same gate")
+
+	client.releaseSendGate(next)
+	client.releaseSendGate(other)
+	assert.Empty(t, client.sendGates)
+	again := client.tryAcquireSendGate("a")
+	require.NotNil(t, again)
+	client.releaseSendGate(again)
+	assert.Empty(t, client.sendGates)
+}
+
+// The Retry-After the server gives one session holds for the others: a
+// sender already retrying another session waits for it too, instead of its
+// own shorter backoff.
+func TestRetryHonoursRetryAfterOfAnotherSession(t *testing.T) {
+	const retryAfter = 5 * time.Second
+	var (
+		mu       sync.Mutex
+		first    string
+		limitAt  time.Time
+		retryAt  time.Time
+		attempts = map[string]int{}
+		client   *DataSetClient
+	)
+	bothIn := make(chan struct{})
+	var bothOnce sync.Once
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		session := requestSession(r)
+		mu.Lock()
+		attempts[session]++
+		n := attempts[session]
+		if first == "" {
+			first = session
+		}
+		isFirst := session == first
+		if !isFirst && n == 2 && retryAt.IsZero() {
+			retryAt = time.Now()
+		}
+		if len(attempts) == 2 {
+			bothOnce.Do(func() { close(bothIn) })
+		}
+		mu.Unlock()
+
+		switch {
+		case isFirst && n == 1:
+			// the other session's first request is in flight
+			<-bothIn
+			mu.Lock()
+			limitAt = time.Now()
+			mu.Unlock()
+			w.Header().Set("Retry-After", "5")
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"status":"error/server/backoff","message":"slow down"}`))
+		case !isFirst && n == 1:
+			// answer only once the client knows it has to wait
+			for !client.RetryAfter().After(time.Now()) {
+				select {
+				case <-r.Context().Done():
+					return
+				case <-time.After(time.Millisecond):
+				}
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"status":"error/server","message":"unavailable"}`))
+		default:
+			_, _ = w.Write([]byte(`{"status":"success"}`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	client = parallelClient(t, server.URL, 4,
+		buffer_config.WithRetryInitialInterval(time.Second),
+		buffer_config.WithRetryMaxInterval(time.Second),
+		buffer_config.WithRetryMaxElapsedTime(20*time.Second),
+		buffer_config.WithRetryShutdownTimeout(30*time.Second),
+	)
+
+	require.NoError(t, client.AddEvents(sessionEvents(2, "retry-after")))
+	waitFor(t, "the second session was never retried", 20*time.Second, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return !retryAt.IsZero()
+	})
+	require.NoError(t, client.Shutdown())
+
+	mu.Lock()
+	defer mu.Unlock()
+	assert.GreaterOrEqual(t, retryAt.Sub(limitAt), retryAfter-time.Second,
+		"the second session retried before the Retry-After of the first one")
+	assert.Equal(t, uint64(2), client.statistics.EventsProcessed())
+	assertCounted(t, client)
 }

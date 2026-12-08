@@ -84,7 +84,7 @@ huge attribute and trimming an event with 1500 attributes. The `AddEvents` cases
   buffer with 503, so the payload is built, compressed and sent twice. The client waits up to a
   second before the retry, so compare `cpu-ns/op`.
 - `delay/...`: as `lifetime/...`, with a server that takes 5 ms per request. The client sends up
-  to `MaxParallelOutgoing` (100 by default) buffers at a time, so this measures how well slow
+  to `MaxParallelOutgoing` (4 by default) buffers at a time, so this measures how well slow
   requests overlap.
 
 An op ends when the server has received every buffer the op filled, and leaves no partial buffer

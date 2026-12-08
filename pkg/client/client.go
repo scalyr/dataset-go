@@ -135,6 +135,10 @@ type DataSetClient struct {
 	// most MaxParallelOutgoing are sent at once
 	bufferSendingSema chan struct{}
 	bufferChannel     chan sendJob
+	// sendGates has an entry for every session with a buffer in flight or
+	// waiting to be, see acquireSendGate
+	sendGates   map[string]*sendGate
+	sendGatesMu sync.Mutex
 	// mainLoopDone is closed when mainLoop returns, after every buffer it
 	// took has been sent or dropped
 	mainLoopDone chan struct{}
@@ -269,6 +273,7 @@ func NewClient(
 
 		bufferSendingSema: make(chan struct{}, cfg.BufferSettings.MaxParallelOutgoing),
 		bufferChannel:     make(chan sendJob),
+		sendGates:         make(map[string]*sendGate),
 		mainLoopDone:      make(chan struct{}),
 
 		sendCtx:    sendCtx,
@@ -509,6 +514,11 @@ func (client *DataSetClient) sendBufferWithRetryPolicy(buf *buffer.Buffer) bool 
 
 				client.setRetryAfter(retryAfter)
 			}
+			// Another sender may have been told to wait longer: the
+			// Retry-After of the server holds for every session.
+			if shared := client.RetryAfter(); shared.After(retryAfter) {
+				retryAfter = shared
+			}
 
 			if !client.sleep(retryAfter, buf) {
 				client.onBufferDrop(buf, lastHttpStatus, fmt.Errorf("%w: %w", errShutdownDeadline, err))
@@ -537,17 +547,84 @@ func (client *DataSetClient) statisticsSweeper() {
 	}
 }
 
-// sendJob is a buffer to send, and the channel of its session that is told
-// when the buffer has been sent or dropped, see processEvents.
+// sendJob is a buffer to send, and the gate of its session, which the
+// sender releases when the buffer has been sent or dropped.
 type sendJob struct {
 	buf  *buffer.Buffer
-	sent chan<- struct{}
+	gate *sendGate
+}
+
+// sendGate makes the buffers of one session go out one at a time (D1). Its
+// slot is full while a buffer of the session is in flight. It belongs to the
+// session key, not to the session goroutine: a session can be purged with a
+// buffer still in flight, and the session reopened for the same key must
+// wait for that buffer too.
+type sendGate struct {
+	session string
+	slot    chan struct{}
+	// users counts the holder and the goroutines waiting for the slot; the
+	// gate is removed from the map when it drops to 0
+	users int
+}
+
+// gateFor returns the gate of session with one more user. The caller holds
+// sendGatesMu.
+func (client *DataSetClient) gateFor(session string) *sendGate {
+	gate, ok := client.sendGates[session]
+	if !ok {
+		gate = &sendGate{session: session, slot: make(chan struct{}, 1)}
+		client.sendGates[session] = gate
+	}
+	gate.users++
+	return gate
+}
+
+// acquireSendGate waits until no buffer of session is in flight, and takes
+// the slot for the next one.
+func (client *DataSetClient) acquireSendGate(session string) *sendGate {
+	client.sendGatesMu.Lock()
+	gate := client.gateFor(session)
+	client.sendGatesMu.Unlock()
+	gate.slot <- struct{}{}
+	return gate
+}
+
+// tryAcquireSendGate takes the slot for a buffer of session if none is in
+// flight, and returns nil otherwise.
+func (client *DataSetClient) tryAcquireSendGate(session string) *sendGate {
+	client.sendGatesMu.Lock()
+	defer client.sendGatesMu.Unlock()
+	gate := client.gateFor(session)
+	select {
+	case gate.slot <- struct{}{}:
+		return gate
+	default:
+		client.dropGateUser(gate)
+		return nil
+	}
+}
+
+// releaseSendGate frees the slot taken by acquireSendGate or
+// tryAcquireSendGate.
+func (client *DataSetClient) releaseSendGate(gate *sendGate) {
+	<-gate.slot
+	client.sendGatesMu.Lock()
+	client.dropGateUser(gate)
+	client.sendGatesMu.Unlock()
+}
+
+// dropGateUser removes one user of gate. The caller holds sendGatesMu.
+func (client *DataSetClient) dropGateUser(gate *sendGate) {
+	gate.users--
+	if gate.users == 0 {
+		delete(client.sendGates, gate.session)
+	}
 }
 
 // mainLoop sends the buffers the sessions publish, each on its own goroutine,
 // at most MaxParallelOutgoing at a time. A session publishes its next buffer
-// only after its previous one was sent (D1), so the buffers in flight belong
-// to different sessions. mainLoop returns once Shutdown has closed
+// only after its previous one was sent (D1, see sendGate), so the buffers in
+// flight belong to different sessions. mainLoop returns once Shutdown has closed
 // bufferChannel and every buffer it took has been sent or dropped.
 func (client *DataSetClient) mainLoop() {
 	defer close(client.mainLoopDone)
@@ -574,7 +651,7 @@ func (client *DataSetClient) mainLoop() {
 			defer senders.Done()
 			client.callServer(job.buf)
 			<-client.bufferSendingSema
-			job.sent <- struct{}{}
+			client.releaseSendGate(job.gate)
 		}()
 	}
 }
@@ -689,15 +766,15 @@ func (client *DataSetClient) logStatistics() {
 	)
 }
 
-// publishBuffer hands buf to mainLoop. sent is told when it has been sent
-// or dropped, and must have room for that, see processEvents.
-func (client *DataSetClient) publishBuffer(buf *buffer.Buffer, sent chan<- struct{}) {
+// publishBuffer hands buf to mainLoop. gate is the slot of buf's session,
+// which the sender releases when buf has been sent or dropped.
+func (client *DataSetClient) publishBuffer(buf *buffer.Buffer, gate *sendGate) {
 	client.Logger.Debug("publishing buffer", buf.ZapStats()...)
 
 	// publish buffer so it can be sent
 	client.statistics.BuffersEnqueuedAdd(+1)
 	client.statistics.EventsProcessedAdd(uint64(buf.CountEvents()))
-	client.bufferChannel <- sendJob{buf: buf, sent: sent}
+	client.bufferChannel <- sendJob{buf: buf, gate: gate}
 }
 
 // Exporter rejects handling of incoming batches if is in error state

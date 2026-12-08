@@ -39,6 +39,11 @@ const (
 	MinimalPurgeToLifetimeRatio = 3
 	MinimalMaxParallelOutgoing  = 1
 	MaximalMaxParallelOutgoing  = 1000
+	// DefaultMaxParallelOutgoing is small on purpose: every request in
+	// flight holds a payload of up to LimitBufferSize and its gzip output,
+	// and retries on its own. A few senders already keep one slow or
+	// retrying session from holding up the others.
+	DefaultMaxParallelOutgoing = 4
 	// DefaultMaxSessions matches the addEvents API, which accepts at most 50K
 	// sessions per five minutes per account. Every distinct value of the
 	// GroupBy attributes (serverHost and logfile included) opens a session,
@@ -59,7 +64,9 @@ type DataSetBufferSettings struct {
 	// RetryShutdownTimeout defines timeout period (for which client will retry on failures)
 	//  for processing events and sending buffers after shutdown of a client
 	RetryShutdownTimeout time.Duration
-	// MaxParallelOutgoing maximum number of parallel outgoing requests to the server
+	// MaxParallelOutgoing is the maximum number of requests to the server in
+	// flight at the same time, each for a different session.
+	// DefaultMaxParallelOutgoing by default.
 	MaxParallelOutgoing int
 	// MaxSessions is the maximum number of sessions open at the same time.
 	// Events that would open another session are dropped. 0 means
@@ -79,7 +86,7 @@ func NewDefaultDataSetBufferSettings() DataSetBufferSettings {
 		RetryRandomizationFactor: backoff.DefaultRandomizationFactor,
 		RetryMultiplier:          backoff.DefaultMultiplier,
 		RetryShutdownTimeout:     30 * time.Second,
-		MaxParallelOutgoing:      100,
+		MaxParallelOutgoing:      DefaultMaxParallelOutgoing,
 		MaxSessions:              DefaultMaxSessions,
 	}
 }

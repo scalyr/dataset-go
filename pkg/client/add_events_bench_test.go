@@ -153,7 +153,7 @@ type addEventsCase struct {
 const benchLifetime = 20 * time.Millisecond
 
 // benchServerDelay is the server's answer time for delay/.... The client sends
-// up to MaxParallelOutgoing (100 by default) buffers at a time, so an op takes
+// up to MaxParallelOutgoing (4 by default) buffers at a time, so an op takes
 // at least sessions / MaxParallelOutgoing times this.
 const benchServerDelay = 5 * time.Millisecond
 
@@ -339,17 +339,20 @@ func benchmarkAddEvents(b *testing.B, tc addEventsCase) {
 			// which parallel senders on few CPUs make likely. So wait until
 			// every event of the op is in a buffer, and every buffer is
 			// processed, instead of counting one buffer per session.
+			// Block between checks, so that the wait does not add to
+			// cpu-ns/op: a received buffer or a 1 ms tick wakes it.
 			eventsPublished += uint64(eventsPerOp)
+			tick := time.NewTicker(time.Millisecond)
+			defer tick.Stop()
 			for client.statistics.EventsProcessed() < eventsPublished ||
 				client.statistics.BuffersProcessed() < client.statistics.BuffersEnqueued() {
 				select {
 				case <-received:
+				case <-tick.C:
 				case <-timeout.C:
 					b.Fatalf("events published %d of %d, buffers processed %d of %d",
 						client.statistics.EventsProcessed(), eventsPublished,
 						client.statistics.BuffersProcessed(), client.statistics.BuffersEnqueued())
-				default:
-					runtime.Gosched()
 				}
 			}
 			// a processed buffer has been received, see the handler

@@ -238,7 +238,7 @@ func TestBufferAfterCancelIsDroppedWithoutRequest(t *testing.T) {
 
 	client.cancelSend()
 	client.statistics.EventsEnqueuedAdd(1)
-	client.publishBuffer(buf, make(chan struct{}, 1))
+	client.publishBuffer(buf, client.acquireSendGate("late-session"))
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	deadline := time.After(10 * time.Second)

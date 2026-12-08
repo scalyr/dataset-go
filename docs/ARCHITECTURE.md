@@ -54,8 +54,8 @@ between brackets points to the previous points):
   * `I2.2` - subscriber 1 / publisher 2 - each session batcher reads individual EventBundles from its own (based on key) EventBundlePerKeyTopic and combines them into batches, batches are published into the corresponding BufferPerSessionTopic (`C2`). Note key defines session (client.id + key)
   * `I2.3` - publisher 2 - output batch is published even if it's not full after some time period
   * `I2.4` - subscriber 2 - each session sender reads individual Buffers (batched events) from the BufferPerSessionTopic and sends them into DataSet API server (`D1`)
-    * buffers of different sessions are sent in parallel, at most `MaxParallelOutgoing` at a time, each on its own goroutine (`mainLoop`). A buffer is taken from the topic only when a slot is free, so with `MaxParallelOutgoing` 1 the buffers are sent one after the other
-    * a session has at most one buffer in flight (`D1`). Its next full buffer waits until the previous one has been sent or dropped, and so does the session, which takes no events meanwhile. A buffer whose `MaxLifetime` passes while the previous one is in flight is not published, but keeps filling until a later tick or until it is full. A session is not purged while its buffer is in flight, so a reopened session with the same key cannot send in parallel with it
+    * buffers of different sessions are sent in parallel, at most `MaxParallelOutgoing` (default 4; each request in flight holds a payload of up to `D3` and its gzip output) at a time, each on its own goroutine (`mainLoop`). A buffer is taken from the topic only when a slot is free, so with `MaxParallelOutgoing` 1 the buffers are sent one after the other
+    * a session has at most one buffer in flight (`D1`). Its next full buffer waits until the previous one has been sent or dropped, and so does the session, which takes no events meanwhile. A buffer whose `MaxLifetime` passes while the previous one is in flight is not published, but keeps filling until a later tick or until it is full. The one-at-a-time rule is kept per session key (`sendGate`), not per session goroutine: a purged session can still have a buffer in flight, or send one it drained during the purge, after its goroutine has returned, and a session reopened for the same key waits for that buffer before it sends
 * `I3` - each session has its own go routine (`I2.1`)
 * `I4` - each session has with it associated several entries in support data structures, it's not associated with any network connection
 * `I5` - the number of open sessions is capped (`MaxSessions`, default 50K, `D4`). The senders choose the values of the grouping fields (`C2.1`), and each session costs a goroutine and a buffer (`I3`, `I4`). Events that would open a session above the cap are dropped and counted (`EventsDropped`). Existing sessions are not affected, but while the cap is reached, events for new values are dropped too, until idle sessions are purged (`PurgeOlderThan`)
@@ -106,6 +106,7 @@ Error state is shared among all sessions. It works in the following way:
 * when the system is in error mode, then:
   * new incoming batches are rejected so that external retry mechanism is triggered
   * internal retry are still happening
+  * a `Retry-After` the server sends to one session holds for all of them: buffers not sent yet wait for it, and so does a sender that is already retrying, if it is later than its own backoff. Without `Retry-After`, each sender in flight (`I2.4`) backs off on its own
 * error state recovery:
   * some of the internal retries succeeds, see (`KI1`)
   * NOT YET IMPLEMENTED: system recovers from error state after predefined (refer to config) timeout - https://sentinelone.atlassian.net/browse/DSET-4080
