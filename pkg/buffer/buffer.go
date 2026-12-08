@@ -35,6 +35,12 @@ import (
 const (
 	ShouldSentBufferSize = buffer_config.ShouldSentBufferSize
 	LimitBufferSize      = buffer_config.LimitBufferSize
+	// MaxSessionInfoSize is the largest serialised session info a buffer
+	// keeps. The session info is built from the groupBy values, which senders
+	// control, and it is not trimmed with the events, so a larger one is
+	// trimmed when it is set (see [Buffer.SetSessionInfo]). Half the limit
+	// leaves the other half for the events.
+	MaxSessionInfoSize = LimitBufferSize / 2
 )
 
 type AddStatus uint8
@@ -74,10 +80,11 @@ type Buffer struct {
 	logs        map[string]*add_events.Log
 	events      []*add_events.Event
 
-	lenSessionInfo int
-	lenThreads     int32
-	lenLogs        int32
-	lenEvents      int32
+	lenSessionInfo     int
+	sessionInfoTrimmed bool
+	lenThreads         int32
+	lenLogs            int32
+	lenEvents          int32
 
 	countThreads int32
 	countLogs    int32
@@ -123,22 +130,45 @@ func (buffer *Buffer) HasEvents() bool {
 	return buffer.countEvents > 0
 }
 
+// SetSessionInfo sets the session info sent with the buffer. A session info
+// that serialises to more than MaxSessionInfoSize bytes is replaced with a
+// trimmed copy, made by [add_events.TrimAttrs]: the smaller values are kept,
+// one string is cut, and the values that do not fit then are left out. The
+// caller's map is not modified, and SessionInfoTrimmed reports the trim.
 func (buffer *Buffer) SetSessionInfo(sessionInfo *add_events.SessionInfo) error {
 	buffer.sessionInfo = sessionInfo
-	if sessionInfo != nil {
-		sesSer, err := json.Marshal(*sessionInfo)
-		if err != nil {
-			return fmt.Errorf(
-				"NewBuffer - sessionInfo cannot be converted to JSON: %w",
-				err,
-			)
-		}
-		buffer.lenSessionInfo = len(sesSer)
-	} else {
-		buffer.lenSessionInfo = 0
+	buffer.sessionInfoTrimmed = false
+	buffer.lenSessionInfo = 0
+	if sessionInfo == nil {
+		return nil
 	}
-
+	sesSer, err := json.Marshal(*sessionInfo)
+	if err != nil {
+		return fmt.Errorf(
+			"NewBuffer - sessionInfo cannot be converted to JSON: %w",
+			err,
+		)
+	}
+	if len(sesSer) > MaxSessionInfoSize {
+		// TrimAttrs fits the attributes into the budget, the braces of the
+		// object come on top
+		trimmed := add_events.TrimAttrs(*sessionInfo, MaxSessionInfoSize-2)
+		sesSer, err = json.Marshal(trimmed)
+		if err != nil {
+			return fmt.Errorf("NewBuffer - trimmed sessionInfo cannot be converted to JSON: %w", err)
+		}
+		buffer.sessionInfo = &trimmed
+		buffer.sessionInfoTrimmed = true
+	}
+	buffer.lenSessionInfo = len(sesSer)
 	return nil
+}
+
+// SessionInfoTrimmed reports whether the last SetSessionInfo replaced the
+// session info with a trimmed copy. A buffer created with NewEmpty takes the
+// trimmed copy and reports false.
+func (buffer *Buffer) SessionInfoTrimmed() bool {
+	return buffer.sessionInfoTrimmed
 }
 
 func (buffer *Buffer) SessionInfo() *add_events.SessionInfo {
@@ -287,7 +317,10 @@ func (buffer *Buffer) addEvent(event *add_events.Event) (AddStatus, error) {
 		if buffer.countEvents == 0 {
 			trimmed := buffer.trimEvent(event)
 			if trimmed == nil {
-				return TooMuch, fmt.Errorf("objects Thread or Log is too large, cannot fix here")
+				return TooMuch, fmt.Errorf(
+					"event does not fit even without attributes: session info %d, threads %d and logs %d bytes, limit %d bytes",
+					buffer.lenSessionInfo, buffer.lenThreads, buffer.lenLogs, LimitBufferSize,
+				)
 			}
 			// Add the trimmed event once. Trimming it again gives the same
 			// result, so recursing here would never end.

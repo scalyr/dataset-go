@@ -1,0 +1,202 @@
+DPDV-20412: dataset-go builds the session key from a length-prefixed encoding
+of the groupBy values, so a missing attribute, an empty string and a value
+containing the old delimiter no longer share a session. Every session key (and
+so every session id) changes. TestConsumeLogsShouldSucceed hard-codes the
+session_key of each request and sorts the requests by session id; this updates
+the four keys and reorders the expected requests to the new session id order.
+Applies on top of the DPDV-20057 patch.
+
+Upstream: the same change has to go into the contrib Renovate PR that bumps
+dataset-go to the release containing it. Delete this file once that PR is merged.
+
+diff --git a/exporter/datasetexporter/logs_exporter_test.go b/exporter/datasetexporter/logs_exporter_test.go
+index b5bf8255..5b2671d2 100644
+--- a/exporter/datasetexporter/logs_exporter_test.go
++++ b/exporter/datasetexporter/logs_exporter_test.go
+@@ -891,8 +891,8 @@ func TestConsumeLogsShouldSucceed(t *testing.T) {
+ 				AddEventsRequestParams: add_events.AddEventsRequestParams{
+ 					Session: addRequests[0].Session,
+ 					SessionInfo: &add_events.SessionInfo{
+-						add_events.AttrServerHost: "serverHostFromAttribute",
+-						add_events.AttrSessionKey: "0296b9a57cb379df0f35aaf2d23500d3",
++						add_events.AttrServerHost: "serverHostFromResourceServer",
++						add_events.AttrSessionKey: "3996cc94c19d0d7576849d38b9c4826b",
+ 					},
+ 					Events: []*add_events.Event{
+ 						{
+@@ -909,9 +909,9 @@ func TestConsumeLogsShouldSucceed(t *testing.T) {
+ 								"trace_id":                 "08040201000000000000000000000000",
+ 
+ 								"R#resource-attr": "resource-attr-val-1",
+-								"R#serverHost":    "serverHostFromResource",
++								"R#host.name":     "serverHostFromResourceHost",
++								"R#serverHost":    "serverHostFromResourceServer",
+ 							},
+-							ServerHost: "",
+ 						},
+ 					},
+ 					Threads: []*add_events.Thread{testLThread},
+@@ -922,8 +922,8 @@ func TestConsumeLogsShouldSucceed(t *testing.T) {
+ 				AddEventsRequestParams: add_events.AddEventsRequestParams{
+ 					Session: addRequests[1].Session,
+ 					SessionInfo: &add_events.SessionInfo{
+-						add_events.AttrServerHost: "serverHostFromResourceHost",
+-						add_events.AttrSessionKey: "73b97897d80d89c9a09a3ee6ed178650",
++						add_events.AttrServerHost: "foo",
++						add_events.AttrSessionKey: "40815f47175fed77b2a0495924eac770",
+ 					},
+ 					Events: []*add_events.Event{
+ 						{
+@@ -940,22 +940,8 @@ func TestConsumeLogsShouldSucceed(t *testing.T) {
+ 								"trace_id":                 "08040201000000000000000000000000",
+ 
+ 								"R#resource-attr": "resource-attr-val-1",
+-								"R#host.name":     "serverHostFromResourceHost",
+ 							},
+ 						},
+-					},
+-					Threads: []*add_events.Thread{testLThread},
+-					Logs:    []*add_events.Log{testLLog},
+-				},
+-			},
+-			{
+-				AddEventsRequestParams: add_events.AddEventsRequestParams{
+-					Session: addRequests[2].Session,
+-					SessionInfo: &add_events.SessionInfo{
+-						add_events.AttrServerHost: "serverHostFromResourceServer",
+-						add_events.AttrSessionKey: "770e22b433d2e9a31fa9a81abf3b9b87",
+-					},
+-					Events: []*add_events.Event{
+ 						{
+ 							Thread: testLEventReq.Thread,
+ 							Log:    testLEventReq.Log,
+@@ -969,9 +955,43 @@ func TestConsumeLogsShouldSucceed(t *testing.T) {
+ 								"span_id":                  "0102040800000000",
+ 								"trace_id":                 "08040201000000000000000000000000",
+ 
++								"string":                     "stringA",
++								"double":                     2.0,
++								"bool":                       true,
++								"empty":                      nil,
++								"int":                        float64(3),
++								"map#map_empty":              nil,
++								"map#map_string":             "map_stringA",
++								"map#map_map#map_map_string": "map_map_stringA",
++								"slice#0":                    "slice_stringA",
++								"name":                       "filled_nameA",
++								"span_id_":                   "filled_span_idA",
++
++								"S#string":                     "stringS",
++								"S#double":                     2.0,
++								"S#bool":                       true,
++								"S#empty":                      nil,
++								"S#int":                        float64(3),
++								"S#map#map_empty":              nil,
++								"S#map#map_string":             "map_stringS",
++								"S#map#map_map#map_map_string": "map_map_stringS",
++								"S#slice#0":                    "slice_stringS",
++								"S#name":                       "filled_nameS",
++								"S#span_id":                    "filled_span_idS",
++
++								"R#string":                     "stringR",
++								"R#double":                     2.0,
++								"R#bool":                       true,
++								"R#empty":                      nil,
++								"R#int":                        float64(3),
++								"R#map#map_empty":              nil,
++								"R#map#map_string":             "map_stringR",
++								"R#map#map_map#map_map_string": "map_map_stringR",
++								"R#slice#0":                    "slice_stringR",
++								"R#name":                       "filled_nameR",
++								"R#span_id":                    "filled_span_idR",
++
+ 								"R#resource-attr": "resource-attr-val-1",
+-								"R#host.name":     "serverHostFromResourceHost",
+-								"R#serverHost":    "serverHostFromResourceServer",
+ 							},
+ 						},
+ 					},
+@@ -981,10 +1001,10 @@ func TestConsumeLogsShouldSucceed(t *testing.T) {
+ 			},
+ 			{
+ 				AddEventsRequestParams: add_events.AddEventsRequestParams{
+-					Session: addRequests[3].Session,
++					Session: addRequests[2].Session,
+ 					SessionInfo: &add_events.SessionInfo{
+-						add_events.AttrServerHost: "foo",
+-						add_events.AttrSessionKey: "caedd419dc354c24a69aac7508890ec1",
++						add_events.AttrServerHost: "serverHostFromResourceHost",
++						add_events.AttrSessionKey: "b9ecbd1074bc56e47883846454158b7d",
+ 					},
+ 					Events: []*add_events.Event{
+ 						{
+@@ -1001,8 +1021,22 @@ func TestConsumeLogsShouldSucceed(t *testing.T) {
+ 								"trace_id":                 "08040201000000000000000000000000",
+ 
+ 								"R#resource-attr": "resource-attr-val-1",
++								"R#host.name":     "serverHostFromResourceHost",
+ 							},
+ 						},
++					},
++					Threads: []*add_events.Thread{testLThread},
++					Logs:    []*add_events.Log{testLLog},
++				},
++			},
++			{
++				AddEventsRequestParams: add_events.AddEventsRequestParams{
++					Session: addRequests[3].Session,
++					SessionInfo: &add_events.SessionInfo{
++						add_events.AttrServerHost: "serverHostFromAttribute",
++						add_events.AttrSessionKey: "c836a2f5df11ebfcfa6dcce3b881d242",
++					},
++					Events: []*add_events.Event{
+ 						{
+ 							Thread: testLEventReq.Thread,
+ 							Log:    testLEventReq.Log,
+@@ -1016,44 +1050,10 @@ func TestConsumeLogsShouldSucceed(t *testing.T) {
+ 								"span_id":                  "0102040800000000",
+ 								"trace_id":                 "08040201000000000000000000000000",
+ 
+-								"string":                     "stringA",
+-								"double":                     2.0,
+-								"bool":                       true,
+-								"empty":                      nil,
+-								"int":                        float64(3),
+-								"map#map_empty":              nil,
+-								"map#map_string":             "map_stringA",
+-								"map#map_map#map_map_string": "map_map_stringA",
+-								"slice#0":                    "slice_stringA",
+-								"name":                       "filled_nameA",
+-								"span_id_":                   "filled_span_idA",
+-
+-								"S#string":                     "stringS",
+-								"S#double":                     2.0,
+-								"S#bool":                       true,
+-								"S#empty":                      nil,
+-								"S#int":                        float64(3),
+-								"S#map#map_empty":              nil,
+-								"S#map#map_string":             "map_stringS",
+-								"S#map#map_map#map_map_string": "map_map_stringS",
+-								"S#slice#0":                    "slice_stringS",
+-								"S#name":                       "filled_nameS",
+-								"S#span_id":                    "filled_span_idS",
+-
+-								"R#string":                     "stringR",
+-								"R#double":                     2.0,
+-								"R#bool":                       true,
+-								"R#empty":                      nil,
+-								"R#int":                        float64(3),
+-								"R#map#map_empty":              nil,
+-								"R#map#map_string":             "map_stringR",
+-								"R#map#map_map#map_map_string": "map_map_stringR",
+-								"R#slice#0":                    "slice_stringR",
+-								"R#name":                       "filled_nameR",
+-								"R#span_id":                    "filled_span_idR",
+-
+ 								"R#resource-attr": "resource-attr-val-1",
++								"R#serverHost":    "serverHostFromResource",
+ 							},
++							ServerHost: "",
+ 						},
+ 					},
+ 					Threads: []*add_events.Thread{testLThread},

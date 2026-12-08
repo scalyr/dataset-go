@@ -335,6 +335,17 @@ func (client *DataSetClient) initBuffer(buff *buffer.Buffer, info *add_events.Se
 				zap.Error(err),
 			)
 		}
+		return
+	}
+	// Happens when a session starts, and again if it is purged and reopened:
+	// the next buffers of the session take the trimmed copy.
+	if buff.SessionInfoTrimmed() {
+		client.statistics.SessionInfoTrimmedAdd(1)
+		client.Logger.Warn(
+			sessionInfoTrimmedMsg,
+			zap.String("session", buff.Session),
+			zap.Int("maxSessionInfoSize", buffer.MaxSessionInfoSize),
+		)
 	}
 }
 
@@ -613,6 +624,7 @@ func (client *DataSetClient) logStatistics() {
 		zap.Uint64("sessionsOpened", s.SessionsOpened()),
 		zap.Uint64("sessionsClosed", s.SessionsClosed()),
 		zap.Uint64("sessionsActive", s.SessionsActive()),
+		zap.Uint64("sessionInfoTrimmed", s.SessionInfoTrimmed()),
 	)
 }
 
