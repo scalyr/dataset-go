@@ -1,0 +1,154 @@
+name: Fuzz
+
+# Fuzzes every target of `make fuzz-targets` for a fixed time each night and
+# fails on a crash, see TESTING.md -> Fuzz targets. There is no pull_request or
+# push trigger on purpose: a fuzzer that finds something new would otherwise
+# fail an unrelated PR and block the Dependabot merges (AGENTS.md). The seeds
+# still run on every PR as ordinary tests in the Unit Tests workflow.
+#
+# A scheduled run is skipped (and ends green) when nothing that can change a
+# fuzz result differs from the last successful scheduled run, see
+# scripts/fuzz-changed.sh. A manual run always fuzzes.
+#
+# Not a required check, so it needs no merge_group trigger. Run it by hand with
+#   gh workflow run fuzz.yaml -f fuzztime=2m
+on:
+  schedule:
+    # Nightly, clear of Code Quality (04:00), Benchmarks (Monday 05:00) and the
+    # 06:00 runs of the e2e, stress, unit and contrib workflows.
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+    inputs:
+      fuzztime:
+        description: 'Time per target, a Go duration with one unit, e.g. 90s, 10m or 1h'
+        required: false
+        default: '10m'
+        type: string
+
+permissions:
+  contents: read
+
+# One run at a time, and none is cancelled: a half-finished run finds nothing.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  versions:
+    name: Resolve Go versions and fuzz targets
+    runs-on: ubuntu-latest
+    # actions: read lets fuzz-changed.sh list this workflow's earlier runs. Only
+    # this job gets it; the fuzz job keeps the workflow's contents: read.
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      primary: ${{ steps.read.outputs.primary }}
+      matrix: ${{ steps.targets.outputs.matrix }}
+      changed: ${{ steps.changes.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0  # the last successful run's commit has to be in the clone
+      - id: read
+        shell: bash  # adds -o pipefail, so a script failure is not masked by tee
+        run: ./scripts/go-versions.sh | tee -a "$GITHUB_OUTPUT"
+      # One leg per Fuzz function, taken from the Makefile list that
+      # scripts/fuzz_test.sh keeps in step with the code. The matrix is
+      # assigned before it is echoed: a failure inside an echo argument is
+      # never seen by the shell, and `matrix=` would be written empty. Here a
+      # failing make or an empty or invalid list (fuzz-ci.sh matrix fails on
+      # both) ends the step, and so the run.
+      - id: targets
+        shell: bash  # runs with -e and -o pipefail, so a failure in the pipe below ends the step
+        run: |
+          matrix="$(make -s fuzz-targets | ./scripts/fuzz-ci.sh matrix)"
+          [[ -n "${matrix}" ]] || { echo "empty fuzz matrix" >&2; exit 1; }
+          echo "matrix=${matrix}" | tee -a "$GITHUB_OUTPUT"
+      # A scheduled run fuzzes only when the code, the corpus or the fuzz setup
+      # differs from the last successful scheduled run, see the script's header.
+      # A manual run always fuzzes. A skipped run still ends green.
+      - id: changes
+        shell: bash  # adds -o pipefail
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: ./scripts/fuzz-changed.sh | tee -a "$GITHUB_OUTPUT"
+      - name: Summarise the decision
+        env:
+          CHANGED: ${{ steps.changes.outputs.changed }}
+          REASON: ${{ steps.changes.outputs.reason }}
+        run: |
+          if [[ "${CHANGED}" == "true" ]]; then
+            echo "Fuzzing: ${REASON}" >>"$GITHUB_STEP_SUMMARY"
+          else
+            echo "Skipped: ${REASON}" >>"$GITHUB_STEP_SUMMARY"
+          fi
+      # Inputs reach the shell only through env, never inside `run:`.
+      - name: Check the fuzz time
+        env:
+          FUZZTIME: ${{ inputs.fuzztime || '10m' }}
+        run: |
+          if [[ ! "${FUZZTIME}" =~ ^[1-9][0-9]*[smh]$ ]]; then
+            echo "fuzztime '${FUZZTIME}' is not a duration like 90s, 10m or 1h" >&2
+            exit 1
+          fi
+
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    needs: [versions]
+    if: needs.versions.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    # The default 10m plus the build and the final minimisation. A manual run
+    # with a fuzztime near an hour is cut off by this limit.
+    timeout-minutes: 60
+    strategy:
+      # One target finding a crash must not hide what the others find.
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.versions.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ needs.versions.outputs.primary }}
+          cache: true
+      # -race and FUZZ_PARALLEL=4 workers (the Makefile default) keep the
+      # memory within what a hosted runner has.
+      - name: Fuzz
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          FUZZTIME: ${{ inputs.fuzztime || '10m' }}
+        run: make fuzz FUZZ="${TARGET}" FUZZTIME="${FUZZTIME}"
+      # `go test` writes a crashing input to testdata/fuzz/<Target>/ in the
+      # package, where git sees it as a new file.
+      - name: Collect the crashing inputs
+        if: failure()
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          CRASHERS: ${{ runner.temp }}/fuzz-crashers
+        run: |
+          report="$(./scripts/fuzz-ci.sh crashers "${TARGET}" "${CRASHERS}")"
+          {
+            echo "## Fuzz ${TARGET}"
+            echo
+            echo "Commit: ${GITHUB_SHA}"
+            echo
+            if [[ -n "${report}" ]]; then
+              echo "${report}"
+            else
+              echo "No crashing input was written (a build error, an out-of-memory kill or the time limit?), see the job log."
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: fuzz-crashers-${{ matrix.target }}
+          path: ${{ runner.temp }}/fuzz-crashers
+          retention-days: 30
+          if-no-files-found: ignore

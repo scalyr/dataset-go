@@ -173,10 +173,16 @@ it. The rules:
   `Fuzz` function goes into `FUZZ_TARGETS` in the `Makefile` (`scripts/fuzz_test.sh` fails otherwise) and gets
   seeds. When `make fuzz` finds a crash, it is a bug: fix it, and commit the file the fuzzer wrote to
   `testdata/fuzz/<Target>/`. Build inputs of megabytes in the harness from a small seed, do not commit them.
-- Tests must not leak goroutines: `pkg/client`, `pkg/session_manager`, `pkg/statistics` and
-  `internal/dummyserver` call `testleak.VerifyTestMain` (`internal/testleak`, built on `go.uber.org/goleak`)
+  The `Fuzz` workflow runs every listed target nightly (02:00 UTC, 10 minutes each, scheduled and manual only, so it
+  never gates a PR; skipped when nothing under `pkg/`, `internal/`, `go.mod`, `go.sum`, the `Makefile` or the fuzz setup
+  changed since the last successful scheduled run). Start it (a manual run always fuzzes) with `gh workflow run fuzz.yaml -f fuzztime=2m`. A failed (red) run is the only signal, nothing notifies anyone. Its job summary
+  shows the crashing inputs and the reproduce command, and the artifact `fuzz-crashers-<Target>` holds the files:
+  `gh run download <run-id> -n fuzz-crashers-<Target>` from the repo root puts them in `pkg/*/testdata/fuzz/<Target>/`,
+  then fix the bug and commit them (see TESTING.md -> Fuzz targets).
+- Tests must not leak goroutines: `pkg/client`, `pkg/session_manager`, `pkg/statistics`,
+  `pkg/api/request` and `internal/dummyserver` call `testleak.VerifyTestMain` (`internal/testleak`, built on `go.uber.org/goleak`)
   from a `TestMain`, and fail with the stack of every goroutine still running after the last test. Fix the
-  test (shut the client or manager down, see `shutdownAtEnd` and `shutdownOnCleanup`) or the library. Pass
+  test (shut the client or manager down, see `shutdownAtEnd` (`pkg/client`) and `stopOnCleanup` (`pkg/session_manager`)) or the library. Pass
   `goleak.IgnoreTopFunction(...)` to `testleak.VerifyTestMain` only for a goroutine of a third-party
   package that cannot be stopped, with a comment giving the reason. A new package that starts goroutines
   gets a `TestMain` too.
