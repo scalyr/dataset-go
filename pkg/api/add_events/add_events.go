@@ -108,8 +108,13 @@ func TrimAttrs(attrs map[string]interface{}, remaining int) map[string]interface
 	keyLens := make(map[string]int, len(attrs))
 
 	for key, value := range attrs {
+		ser, err := json.Marshal(value)
+		if err != nil {
+			// A value that cannot be encoded cannot be sent either, so the
+			// trimmed attributes leave it out.
+			continue
+		}
 		keys = append(keys, key)
-		ser, _ := json.Marshal(value)
 		lengths[key] = len(ser)
 		keyLens[key] = escapedLen(key)
 	}
@@ -188,7 +193,12 @@ var (
 
 // jsonEscapedLen returns the length of s inside a JSON string, without quotes.
 func jsonEscapedLen(s string) int {
-	ser, _ := json.Marshal(s)
+	ser, err := json.Marshal(s)
+	if err != nil {
+		// Encoding a string cannot fail. Fall back to the largest cost of
+		// one byte (a \u00XX escape) so that a budget based on it stays safe.
+		return 6
+	}
 	return len(ser) - 2
 }
 
