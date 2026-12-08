@@ -52,8 +52,13 @@ const (
 )
 
 type DataSetBufferSettings struct {
-	MaxLifetime              time.Duration
-	PurgeOlderThan           time.Duration
+	MaxLifetime    time.Duration
+	PurgeOlderThan time.Duration
+	// Deprecated: MaxSize has no effect. A buffer is sent once it holds more
+	// than ShouldSentBufferSize, and a payload never exceeds LimitBufferSize,
+	// whatever MaxSize is. It is still validated when it is not 0, so a config
+	// that sets it to an invalid value keeps failing; leave it at 0 or at
+	// the default.
 	MaxSize                  int
 	GroupBy                  []string
 	RetryRandomizationFactor float64
@@ -114,6 +119,7 @@ func WithMaxSessions(maxSessions int) DataSetBufferSettingsOption {
 	}
 }
 
+// Deprecated: MaxSize has no effect; see [DataSetBufferSettings.MaxSize].
 func WithMaxSize(maxSize int) DataSetBufferSettingsOption {
 	return func(c *DataSetBufferSettings) error {
 		c.MaxSize = maxSize
@@ -245,7 +251,8 @@ func (cfg *DataSetBufferSettings) Validate() error {
 		)
 	}
 
-	if cfg.MaxSize < MinimalMaxSize {
+	// 0 means not set: the field is deprecated, so leaving it out is valid.
+	if cfg.MaxSize != 0 && cfg.MaxSize < MinimalMaxSize {
 		return fmt.Errorf(
 			"MaxSize has value %d which is less than %d",
 			cfg.MaxSize,

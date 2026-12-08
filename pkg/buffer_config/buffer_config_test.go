@@ -17,10 +17,15 @@ package buffer_config
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestConfigWithOptions(t *testing.T) {
@@ -177,6 +182,26 @@ func TestValidate(t *testing.T) {
 			expError: fmt.Errorf("MaxSize has value %d which is less than %d", 1, MinimalMaxSize),
 		},
 		{
+			name:     "max size zero means not set",
+			options:  []DataSetBufferSettingsOption{WithMaxSize(0)},
+			expError: nil,
+		},
+		{
+			name:     "max size minimal",
+			options:  []DataSetBufferSettingsOption{WithMaxSize(MinimalMaxSize)},
+			expError: nil,
+		},
+		{
+			name:     "max size limit",
+			options:  []DataSetBufferSettingsOption{WithMaxSize(LimitBufferSize)},
+			expError: nil,
+		},
+		{
+			name:     "max size negative",
+			options:  []DataSetBufferSettingsOption{WithMaxSize(-1)},
+			expError: fmt.Errorf("MaxSize has value %d which is less than %d", -1, MinimalMaxSize),
+		},
+		{
 			name: "retry initial interval too short",
 			options: []DataSetBufferSettingsOption{
 				WithRetryInitialInterval(MinimalInitialInterval / 2),
@@ -262,4 +287,41 @@ func TestDefaultMaxParallelOutgoing(t *testing.T) {
 	assert.Equal(t, 4, DefaultMaxParallelOutgoing)
 	assert.Equal(t, DefaultMaxParallelOutgoing, cfg.MaxParallelOutgoing)
 	assert.NoError(t, cfg.Validate())
+}
+
+// staticcheck (SA1019) and gopls report a use as deprecated only when its doc
+// comment has a paragraph that starts with "Deprecated: ".
+func TestMaxSizeIsDeprecated(t *testing.T) {
+	fset := token.NewFileSet()
+	f, err := parser.ParseFile(fset, "buffer_config.go", nil, parser.ParseComments)
+	require.NoError(t, err)
+	docs := map[string]string{}
+	ast.Inspect(f, func(n ast.Node) bool {
+		switch d := n.(type) {
+		case *ast.FuncDecl:
+			if d.Name.Name == "WithMaxSize" {
+				docs["WithMaxSize"] = d.Doc.Text()
+			}
+		case *ast.TypeSpec:
+			if d.Name.Name != "DataSetBufferSettings" {
+				return true
+			}
+			for _, field := range d.Type.(*ast.StructType).Fields.List {
+				if len(field.Names) == 1 && field.Names[0].Name == "MaxSize" {
+					docs["MaxSize"] = field.Doc.Text()
+				}
+			}
+		}
+		return true
+	})
+	for _, name := range []string{"MaxSize", "WithMaxSize"} {
+		paragraphs := strings.Split(docs[name], "\n\n")
+		found := false
+		for _, p := range paragraphs {
+			if strings.HasPrefix(p, "Deprecated: ") {
+				found = true
+			}
+		}
+		assert.True(t, found, "%s doc: %q", name, docs[name])
+	}
 }

@@ -34,7 +34,6 @@ import (
 
 	"github.com/scalyr/dataset-go/pkg/api/add_events"
 	"github.com/scalyr/dataset-go/pkg/buffer"
-	"github.com/scalyr/dataset-go/pkg/buffer_config"
 )
 
 // oversizedRecorder is a fake addEvents endpoint that keeps every event it
@@ -171,11 +170,7 @@ func TestAddEventsDropsBundleThatCannotFitEmptyBuffer(t *testing.T) {
 				defer server.Close()
 
 				logs := &logRecorder{}
-				cfg := newDataSetConfig(server.URL, *newBufferSettings(
-					// keep events in the buffer until shutdown, so "before"
-					// events are still buffered when the oversized one arrives
-					buffer_config.WithMaxSize(buffer.LimitBufferSize),
-				), *newDataSetServerHostSettings())
+				cfg := newDataSetConfig(server.URL, *newBufferSettings(), *newDataSetServerHostSettings())
 				client, err := NewClient(cfg, &http.Client{}, logs.logger(), nil, nil)
 				require.NoError(t, err)
 

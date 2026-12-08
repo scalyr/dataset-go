@@ -797,7 +797,6 @@ func TestAddEventsWithBufferSweeper(t *testing.T) {
 		Endpoint: server.URL,
 		Tokens:   config.DataSetTokens{WriteLog: "AAAA"},
 		BufferSettings: buffer_config.DataSetBufferSettings{
-			MaxSize:                  1000,
 			MaxLifetime:              sentDelay,
 			PurgeOlderThan:           10 * sentDelay,
 			RetryRandomizationFactor: 1.0,
@@ -1636,7 +1635,6 @@ func newDataSetConfig(url string, bufferSettings buffer_config.DataSetBufferSett
 
 func newBufferSettings(customOpts ...buffer_config.DataSetBufferSettingsOption) *buffer_config.DataSetBufferSettings {
 	defaultOpts := []buffer_config.DataSetBufferSettingsOption{
-		buffer_config.WithMaxSize(100),
 		buffer_config.WithMaxLifetime(0),
 		buffer_config.WithRetryInitialInterval(time.Second),
 		buffer_config.WithRetryMaxInterval(time.Second),
