@@ -22,6 +22,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -30,6 +31,7 @@ import (
 	"go.uber.org/zap"
 
 	"github.com/scalyr/dataset-go/pkg/api/add_events"
+	"github.com/scalyr/dataset-go/pkg/buffer"
 	"github.com/scalyr/dataset-go/pkg/buffer_config"
 )
 
@@ -114,9 +116,20 @@ func lifetimeClient(t *testing.T, url string, lifetime time.Duration) *DataSetCl
 // was added.
 func addStamped(t *testing.T, client *DataSetClient) time.Time {
 	t.Helper()
+	return addStampedPadded(t, client, "")
+}
+
+// addStampedPadded is addStamped with a "pad" attribute, to make the event
+// large.
+func addStampedPadded(t *testing.T, client *DataSetClient, pad string) time.Time {
+	t.Helper()
 	now := time.Now()
+	attrs := map[string]interface{}{"at": now.Format(time.RFC3339Nano)}
+	if pad != "" {
+		attrs["pad"] = pad
+	}
 	require.NoError(t, client.AddEvents([]*add_events.EventBundle{{
-		Event:  &add_events.Event{Thread: "T", Sev: 3, Ts: "0", Attrs: map[string]interface{}{"at": now.Format(time.RFC3339Nano)}},
+		Event:  &add_events.Event{Thread: "T", Sev: 3, Ts: "0", Attrs: attrs},
 		Thread: &add_events.Thread{Id: "T", Name: "thread"},
 	}}))
 	return now
@@ -168,9 +181,12 @@ func TestMaxLifetimeIsMeasuredFromTheFirstEvent(t *testing.T) {
 	// runs; a loaded machine sends fewer, but never none
 	assert.GreaterOrEqual(t, len(during), 4, "buffers sent during a stream of %d events every %s", events, interval)
 	assertEveryEventOnce(t, all, events)
-	// the bounds leave room for a slow machine; a buffer whose age is
-	// measured from its last event lives as long as the stream, 1.2 s
+	// the bounds leave room for a slow machine; a session whose ticker
+	// restarts with every event keeps one buffer for the whole stream, 1.2 s
 	for i, r := range during {
+		if len(r.added) == 0 {
+			continue // reported by assertEveryEventOnce
+		}
 		first, last := r.added[0], r.added[len(r.added)-1]
 		assert.Less(t, last.Sub(first), 3*lifetime, "request %d: its events span", i)
 		assert.Less(t, r.arrived.Sub(first), 5*lifetime, "request %d: age of its first event when it arrived", i)
@@ -220,6 +236,42 @@ func TestMaxLifetimeRestartsWithTheNextBuffer(t *testing.T) {
 		time.Sleep(lifetime / 2)
 	}
 	require.NoError(t, client.Shutdown())
+	assertCounted(t, client)
+}
+
+// An event that does not fit sends the buffer and starts a new one, which
+// gets a full MaxLifetime from that event, not what was left of the old
+// buffer's.
+func TestMaxLifetimeRestartsWhenAnEventDoesNotFit(t *testing.T) {
+	const lifetime = 2 * time.Second
+	server := newLifetimeServer(t)
+	client := lifetimeClient(t, server.URL, lifetime)
+	// each is below ShouldSentBufferSize, both are above LimitBufferSize
+	pad := strings.Repeat("x", 3*1024*1024)
+	require.Less(t, len(pad), buffer.ShouldSentBufferSize)
+	require.Greater(t, 2*len(pad), buffer.LimitBufferSize)
+
+	addStampedPadded(t, client, pad)
+	// A ticker left running from the first event would send the second
+	// buffer half a MaxLifetime after its first event, plus the time the
+	// first event took to process. The first buffer must be sent by then, or
+	// the send gate skips that tick and the next one comes a MaxLifetime
+	// later; 3 MB events take a few hundred milliseconds under -race, so
+	// MaxLifetime is long.
+	time.Sleep(lifetime / 2)
+	second := addStampedPadded(t, client, pad)
+
+	first := server.next(t)
+	assert.Len(t, first.added, 1, "the full buffer is sent when the event does not fit")
+	r := server.next(t)
+	require.Len(t, r.added, 1)
+	assert.True(t, r.added[0].Equal(second))
+	// the ticker restarts after the second event is processed, and a timer
+	// never fires early; both times are monotonic
+	assert.GreaterOrEqual(t, r.arrived.Sub(second), lifetime, "the new buffer was sent before MaxLifetime passed")
+
+	require.NoError(t, client.Shutdown())
+	assert.Empty(t, server.received())
 	assertCounted(t, client)
 }
 
