@@ -1,0 +1,48 @@
+DPDV-20412: dataset-go now makes `MaxParallelOutgoing` take effect: up to that many
+buffers of different sessions are sent in parallel (it used to send one buffer at a
+time, whatever the setting). The library default is 4. contrib sets its own default of
+100 and copies it into the library's settings, so without this change every collector
+that does not set `max_parallel_outgoing` goes from one request in flight to up to
+100 when it picks up that dataset-go release. This lowers contrib's default to 4,
+in the constant and the default asserted by TestConsumeLogsShouldSucceed. The README
+line is not in this patch: `git apply` is all-or-nothing, so a hunk that drifts with
+contrib's README would skip the whole patch and leave the constant at 100.
+Applies on top of the DPDV-20057 patch. It does not depend on the DPDV-20412 session-key
+patch (they edit different lines of the same test file); patches apply in name order.
+
+Upstream: the same change has to go into the contrib Renovate PR that bumps dataset-go
+to the release containing it, with a `.chloggen` entry (change_type: breaking, component:
+exporter/dataset, note: lower the default of `max_parallel_outgoing` from 100 to 4).
+The contrib PR must also change the documented default in exporter/datasetexporter/README.md
+(`max_parallel_outgoing` (default = 100) -> 4).
+A patch that does not apply is skipped, not failed, and
+TestConsumeLogsShouldSucceed passes with either value (the constant and the test move
+together), so check that this patch is logged as `applied`.
+Delete this file once that PR is merged.
+
+diff --git a/exporter/datasetexporter/config.go b/exporter/datasetexporter/config.go
+index 34299a50..3647f6f8 100644
+--- a/exporter/datasetexporter/config.go
++++ b/exporter/datasetexporter/config.go
+@@ -118,7 +118,7 @@ const (
+ 	bufferRetryMaxInterval     = 30 * time.Second
+ 	bufferRetryMaxElapsedTime  = 300 * time.Second
+ 	bufferRetryShutdownTimeout = 30 * time.Second
+-	bufferMaxParallelOutgoing  = 100
++	bufferMaxParallelOutgoing  = 4
+ )
+ 
+ type BufferSettings struct {
+diff --git a/exporter/datasetexporter/logs_exporter_test.go b/exporter/datasetexporter/logs_exporter_test.go
+index 5b2671d2..7403abcf 100644
+--- a/exporter/datasetexporter/logs_exporter_test.go
++++ b/exporter/datasetexporter/logs_exporter_test.go
+@@ -805,7 +805,7 @@ func TestConsumeLogsShouldSucceed(t *testing.T) {
+ 			RetryMaxInterval:     time.Minute,
+ 			RetryMaxElapsedTime:  time.Hour,
+ 			RetryShutdownTimeout: time.Minute,
+-			MaxParallelOutgoing:  100,
++			MaxParallelOutgoing:  4,
+ 		},
+ 		LogsSettings: LogsSettings{
+ 			ExportResourceInfo:   true,
