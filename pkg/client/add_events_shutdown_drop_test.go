@@ -63,11 +63,10 @@ func TestShutdownReportsBufferDroppedWhileWaitingForAddEvents(t *testing.T) {
 	// buffer 1 is in flight, and the server holds it
 	require.NoError(t, client.AddEvents([]*add_events.EventBundle{smallBundle("e1")}))
 	<-seen
-	// buffer 2 waits for the sender, so the session cannot take a new event
-	require.NoError(t, client.AddEvents([]*add_events.EventBundle{smallBundle("e2")}))
-	for client.statistics.BuffersEnqueued() < 2 {
-		runtime.Gosched()
-	}
+	// buffer 2 is full and waits until buffer 1 is answered, as a session
+	// has one request in flight at a time, so the session cannot take a new
+	// event
+	require.NoError(t, client.AddEvents([]*add_events.EventBundle{fullBufferBundle("e2")}))
 	// this AddEvents is in flight when Shutdown starts
 	third := make(chan error, 1)
 	go func() { third <- client.AddEvents([]*add_events.EventBundle{smallBundle("e3")}) }()
@@ -117,11 +116,10 @@ func TestShutdownReportsEventDroppedWhileWaitingForAddEvents(t *testing.T) {
 	// buffer 1 is in flight, and the server holds it
 	require.NoError(t, client.AddEvents([]*add_events.EventBundle{smallBundle("e1")}))
 	<-seen
-	// buffer 2 waits for the sender, so the session cannot take a new event
-	require.NoError(t, client.AddEvents([]*add_events.EventBundle{smallBundle("e2")}))
-	for client.statistics.BuffersEnqueued() < 2 {
-		runtime.Gosched()
-	}
+	// buffer 2 is full and waits until buffer 1 is answered, as a session
+	// has one request in flight at a time, so the session cannot take a new
+	// event
+	require.NoError(t, client.AddEvents([]*add_events.EventBundle{fullBufferBundle("e2")}))
 	// the session goroutine drops the oversized bundle before it takes e4,
 	// and the manager takes e5 only after the session has taken e4, so the
 	// drop happens before this AddEvents returns
@@ -150,4 +148,10 @@ func TestShutdownReportsEventDroppedWhileWaitingForAddEvents(t *testing.T) {
 	assert.Equal(t, uint64(1), client.statistics.EventsDropped())
 	assert.Equal(t, uint64(0), client.statistics.BuffersDropped())
 	assert.ErrorContains(t, err, "some events were dropped during finishing - 1")
+}
+
+// fullBufferBundle returns a bundle that is sent in a buffer of its own: it
+// fills the buffer past ShouldSentBufferSize, and still fits LimitBufferSize.
+func fullBufferBundle(message string) *add_events.EventBundle {
+	return smallBundle(message + strings.Repeat("x", buffer.ShouldSentBufferSize+64*1024))
 }

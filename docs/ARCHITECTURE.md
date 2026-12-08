@@ -54,6 +54,8 @@ between brackets points to the previous points):
   * `I2.2` - subscriber 1 / publisher 2 - each session batcher reads individual EventBundles from its own (based on key) EventBundlePerKeyTopic and combines them into batches, batches are published into the corresponding BufferPerSessionTopic (`C2`). Note key defines session (client.id + key)
   * `I2.3` - publisher 2 - output batch is published even if it's not full after some time period
   * `I2.4` - subscriber 2 - each session sender reads individual Buffers (batched events) from the BufferPerSessionTopic and sends them into DataSet API server (`D1`)
+    * buffers of different sessions are sent in parallel, at most `MaxParallelOutgoing` at a time, each on its own goroutine (`mainLoop`). A buffer is taken from the topic only when a slot is free, so with `MaxParallelOutgoing` 1 the buffers are sent one after the other
+    * a session has at most one buffer in flight (`D1`). Its next full buffer waits until the previous one has been sent or dropped, and so does the session, which takes no events meanwhile. A buffer whose `MaxLifetime` passes while the previous one is in flight is not published, but keeps filling until a later tick or until it is full. A session is not purged while its buffer is in flight, so a reopened session with the same key cannot send in parallel with it
 * `I3` - each session has its own go routine (`I2.1`)
 * `I4` - each session has with it associated several entries in support data structures, it's not associated with any network connection
 * `I5` - the number of open sessions is capped (`MaxSessions`, default 50K, `D4`). The senders choose the values of the grouping fields (`C2.1`), and each session costs a goroutine and a buffer (`I3`, `I4`). Events that would open a session above the cap are dropped and counted (`EventsDropped`). Existing sessions are not affected, but while the cap is reached, events for new values are dropped too, until idle sessions are purged (`PurgeOlderThan`)
@@ -97,6 +99,7 @@ end
 
 Error state is shared among all sessions. It works in the following way:
 
+* the API call failed when it returned an error, a status that is not 200, or a 200 whose body has an `error...` status. An `error/server/...` status in a 200 (busy, backoff) is retried and starts the error mode as a 5xx does (`LastHttpStatus` is `HttpErrorServerStatusInBody`, 602); any other error status in a 200 is a problem with the request, so the buffer is dropped without a retry, as for a 400
 * when error is returned from the API call then:
   * system enters error mode
   * internal retry mechanism is triggered
@@ -125,6 +128,6 @@ This section describes how internal batching works for data belonging to the sin
   * exporter may face race condition on lastHttpStatus in following situation
     * Incoming batch events are distributed into SessionA and SessionB
     * SessionA request to DataSet fails -> exporter enter an error mode by setting lastHttpStatus. This prevents accepting further incoming batches.
-    * No matter of current lastHttpStatus SessionB sends batch to DataSet and fails as well.
+    * No matter of current lastHttpStatus SessionB sends batch to DataSet and fails as well. Buffers of different sessions are sent in parallel (`I2.4`), so this is the common case during an outage.
     * Later on SessionA retries sending previously failed batch and succeeds and sets lastHttpStatus. This enables accepting further incoming batches no matter of SessionB retries.
     * Collector can pass events (handled by SessionB) which are stored in memory until SessionB retry succeeds. This may result into memory issues.

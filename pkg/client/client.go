@@ -52,7 +52,15 @@ import (
 const (
 	HttpErrorCannotConnect = 600
 	HttpErrorCannotProcess = 601
+	// HttpErrorServerStatusInBody is the status of a request the server
+	// answered with 200, but with an error/server status (busy, backoff) in
+	// the body. It is retried, and starts the error state, as a 5xx does.
+	HttpErrorServerStatusInBody = 602
 )
+
+// errMsgErrorStatusInBody starts the error of a request the server answered
+// with 200 and an error status in the body.
+const errMsgErrorStatusInBody = "the server did not accept the request"
 
 // defaultHTTPTimeout is the timeout of the HTTP client NewClient creates when
 // it is given none. It matches the client the collector exporter passes.
@@ -69,6 +77,19 @@ func isOkStatus(status uint32) bool {
 // Note from DataSet API request handling perspective 401 and 403 may be considered as retryable, see DSET-2201
 func isRetryableStatus(status uint32) bool {
 	return status == http.StatusUnauthorized || status == http.StatusForbidden || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
+}
+
+// isErrorBodyStatus reports whether the status of an addEvents response body
+// says the request was not accepted ("error", "error/client/badParam", ...).
+func isErrorBodyStatus(status string) bool {
+	return strings.HasPrefix(status, "error")
+}
+
+// isServerErrorBodyStatus reports whether the status of an addEvents response
+// body is an error/server status: the server is busy or restarting, and the
+// same request can succeed later.
+func isServerErrorBodyStatus(status string) bool {
+	return status == "error/server" || strings.HasPrefix(status, "error/server/")
 }
 
 type Purge struct{}
@@ -110,10 +131,12 @@ type DataSetClient struct {
 	shutdownDone chan struct{}
 	shutdownErr  error
 
+	// bufferSendingSema holds a token for every buffer being sent, so at
+	// most MaxParallelOutgoing are sent at once
 	bufferSendingSema chan struct{}
-	bufferChannel     chan *buffer.Buffer
-	// mainLoopDone is closed when mainLoop returns, after it has handled the
-	// last buffer
+	bufferChannel     chan sendJob
+	// mainLoopDone is closed when mainLoop returns, after every buffer it
+	// took has been sent or dropped
 	mainLoopDone chan struct{}
 
 	// sendCtx is the context of every request, and the backoff and
@@ -245,7 +268,7 @@ func NewClient(
 		shutdownDone:          make(chan struct{}),
 
 		bufferSendingSema: make(chan struct{}, cfg.BufferSettings.MaxParallelOutgoing),
-		bufferChannel:     make(chan *buffer.Buffer),
+		bufferChannel:     make(chan sendJob),
 		mainLoopDone:      make(chan struct{}),
 
 		sendCtx:    sendCtx,
@@ -350,9 +373,6 @@ func (client *DataSetClient) initBuffer(buff *buffer.Buffer, info *add_events.Se
 }
 
 func (client *DataSetClient) callServer(buf *buffer.Buffer) {
-	client.bufferSendingSema <- struct{}{}
-	defer func() { <-client.bufferSendingSema }() // release token
-
 	// sleep until retry time, unless Shutdown cancels the sleep, in which
 	// case sendBufferWithRetryPolicy drops the buffer
 	for client.RetryAfter().After(time.Now()) {
@@ -407,9 +427,17 @@ func (client *DataSetClient) sendBufferWithRetryPolicy(buf *buffer.Buffer) bool 
 			client.onBufferDrop(buf, HttpErrorCannotProcess, err)
 			return false
 		}
-		client.setLastError(err)
 		lastHttpStatus := uint32(0)
-		if err != nil {
+		if response.ResponseObj != nil && response.ResponseObj.StatusCode == http.StatusOK && isErrorBodyStatus(response.Status) {
+			// The server answered, but did not accept the request. A
+			// response with a ResponseObj comes with no err (apiCall).
+			err = fmt.Errorf("%s: status %q, message %q", errMsgErrorStatusInBody, response.Status, truncateText(response.Message, 1000))
+			if isServerErrorBodyStatus(response.Status) {
+				lastHttpStatus = HttpErrorServerStatusInBody
+			}
+		}
+		client.setLastError(err)
+		if err != nil && response.ResponseObj == nil {
 			client.Logger.Error("unable to send addEvents buffers", zap.Error(err))
 			client.setLastErrorTimestamp(time.Now())
 			if strings.Contains(err.Error(), errMsgUnableToSentRequest) {
@@ -426,7 +454,9 @@ func (client *DataSetClient) sendBufferWithRetryPolicy(buf *buffer.Buffer) bool 
 				zap.String("httpStatus", response.ResponseObj.Status),
 				zap.Int("httpCode", response.ResponseObj.StatusCode),
 			)
-			lastHttpStatus = uint32(response.ResponseObj.StatusCode)
+			if lastHttpStatus == 0 {
+				lastHttpStatus = uint32(response.ResponseObj.StatusCode)
+			}
 			if isRetryableStatus(lastHttpStatus) {
 				// A failure the server reports in a well-formed response has no
 				// err, but it must still start the error state (C5): AddEvents
@@ -448,7 +478,7 @@ func (client *DataSetClient) sendBufferWithRetryPolicy(buf *buffer.Buffer) bool 
 			zaps...,
 		)
 
-		if isOkStatus(lastHttpStatus) {
+		if isOkStatus(lastHttpStatus) && err == nil {
 			// everything was fine, there is no need for retries
 			client.statistics.BytesAPIAcceptedAdd(uint64(payloadLen))
 			return true // exit loop (buffer sent)
@@ -507,24 +537,55 @@ func (client *DataSetClient) statisticsSweeper() {
 	}
 }
 
+// sendJob is a buffer to send, and the channel of its session that is told
+// when the buffer has been sent or dropped, see processEvents.
+type sendJob struct {
+	buf  *buffer.Buffer
+	sent chan<- struct{}
+}
+
+// mainLoop sends the buffers the sessions publish, each on its own goroutine,
+// at most MaxParallelOutgoing at a time. A session publishes its next buffer
+// only after its previous one was sent (D1), so the buffers in flight belong
+// to different sessions. mainLoop returns once Shutdown has closed
+// bufferChannel and every buffer it took has been sent or dropped.
 func (client *DataSetClient) mainLoop() {
 	defer close(client.mainLoopDone)
+	var senders sync.WaitGroup
+	defer senders.Wait()
 	statsTicker := time.NewTicker(30 * time.Second)
 	defer statsTicker.Stop()
 	for {
+		// Take a token before a buffer, so that a buffer leaves
+		// bufferChannel only when it can be sent: with MaxParallelOutgoing 1
+		// this is a loop that sends one buffer after the other.
 		select {
-		case <-client.buffersProcessingDone:
-			client.Logger.Info("Stopping main loop")
-			for buf := range client.bufferChannel {
-				client.callServer(buf)
-			}
+		case client.bufferSendingSema <- struct{}{}:
+		case <-statsTicker.C:
+			client.logStatistics()
+			continue
+		}
+		job, ok := client.nextJob(statsTicker)
+		if !ok {
 			return
-		case buf, ok := <-client.bufferChannel:
-			if !ok {
-				return
-			}
-			client.callServer(buf)
+		}
+		senders.Add(1)
+		go func() {
+			defer senders.Done()
+			client.callServer(job.buf)
+			<-client.bufferSendingSema
+			job.sent <- struct{}{}
+		}()
+	}
+}
 
+// nextJob waits for the next buffer to send. It returns false when Shutdown
+// has closed bufferChannel.
+func (client *DataSetClient) nextJob(statsTicker *time.Ticker) (sendJob, bool) {
+	for {
+		select {
+		case job, ok := <-client.bufferChannel:
+			return job, ok
 		case <-statsTicker.C:
 			client.logStatistics()
 		}
@@ -628,13 +689,15 @@ func (client *DataSetClient) logStatistics() {
 	)
 }
 
-func (client *DataSetClient) publishBuffer(buf *buffer.Buffer) {
+// publishBuffer hands buf to mainLoop. sent is told when it has been sent
+// or dropped, and must have room for that, see processEvents.
+func (client *DataSetClient) publishBuffer(buf *buffer.Buffer, sent chan<- struct{}) {
 	client.Logger.Debug("publishing buffer", buf.ZapStats()...)
 
 	// publish buffer so it can be sent
 	client.statistics.BuffersEnqueuedAdd(+1)
 	client.statistics.EventsProcessedAdd(uint64(buf.CountEvents()))
-	client.bufferChannel <- buf
+	client.bufferChannel <- sendJob{buf: buf, sent: sent}
 }
 
 // Exporter rejects handling of incoming batches if is in error state

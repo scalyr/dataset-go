@@ -238,7 +238,7 @@ func TestBufferAfterCancelIsDroppedWithoutRequest(t *testing.T) {
 
 	client.cancelSend()
 	client.statistics.EventsEnqueuedAdd(1)
-	client.publishBuffer(buf)
+	client.publishBuffer(buf, make(chan struct{}, 1))
 	tick := time.NewTicker(time.Millisecond)
 	defer tick.Stop()
 	deadline := time.After(10 * time.Second)
@@ -261,8 +261,8 @@ func TestBufferAfterCancelIsDroppedWithoutRequest(t *testing.T) {
 	require.NoError(t, client.Shutdown())
 }
 
-// Two sessions against a server that never answers: the first buffer is in
-// flight, the second waits in publishBuffer behind it. At the deadline
+// Two sessions against a server that never answers, sent one at a time: the
+// first buffer is in flight, the second waits in publishBuffer behind it. At the deadline
 // Shutdown cancels the first request, drops the second buffer without sending
 // it, and reports both.
 func TestShutdownDropsEveryPendingBuffer(t *testing.T) {
@@ -279,6 +279,7 @@ func TestShutdownDropsEveryPendingBuffer(t *testing.T) {
 	cfg := newDataSetConfig(server.URL, *newBufferSettings(
 		buffer_config.WithMaxLifetime(10*time.Millisecond),
 		buffer_config.WithPurgeOlderThan(time.Hour),
+		buffer_config.WithMaxParallelOutgoing(1),
 		buffer_config.WithRetryShutdownTimeout(buffer_config.MinimalRetryShutdownTimeout),
 	), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)

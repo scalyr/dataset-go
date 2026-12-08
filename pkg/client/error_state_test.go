@@ -35,10 +35,16 @@ import (
 
 // statusServer answers every request with the current status and a JSON body,
 // as DataSet does, so the failure is a status code and not a transport error.
+// A 200 comes with a success body: an error status in it is a failure too.
 func statusServer(t *testing.T, status *atomic.Int32, body string) *httptest.Server {
 	t.Helper()
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		w.WriteHeader(int(status.Load()))
+		code := int(status.Load())
+		w.WriteHeader(code)
+		if code == http.StatusOK {
+			_, _ = w.Write([]byte(`{"status":"success"}`))
+			return
+		}
 		_, _ = w.Write([]byte(body))
 	}))
 	t.Cleanup(s.Close)

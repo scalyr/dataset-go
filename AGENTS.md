@@ -83,8 +83,9 @@ huge attribute and trimming an event with 1500 attributes. The `AddEvents` cases
 - `retry/...`: as `size/sessions=1/groupBy=3`, but the server answers the first attempt of every
   buffer with 503, so the payload is built, compressed and sent twice. The client waits up to a
   second before the retry, so compare `cpu-ns/op`.
-- `delay/...`: as `lifetime/...`, with a server that takes 5 ms per request. The client sends one
-  buffer at a time, so `ns/op` is at least sessions × 5 ms.
+- `delay/...`: as `lifetime/...`, with a server that takes 5 ms per request. The client sends up
+  to `MaxParallelOutgoing` (100 by default) buffers at a time, so this measures how well slow
+  requests overlap.
 
 An op ends when the server has received every buffer the op filled, and leaves no partial buffer
 behind, so the numbers do not depend on `b.N`. After the loop the benchmark fails if any event was

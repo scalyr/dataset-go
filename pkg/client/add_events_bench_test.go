@@ -153,7 +153,8 @@ type addEventsCase struct {
 const benchLifetime = 20 * time.Millisecond
 
 // benchServerDelay is the server's answer time for delay/.... The client sends
-// one buffer at a time, so an op takes at least sessions times this.
+// up to MaxParallelOutgoing (100 by default) buffers at a time, so an op takes
+// at least sessions / MaxParallelOutgoing times this.
 const benchServerDelay = 5 * time.Millisecond
 
 // BenchmarkAddEvents measures the whole client: AddEvents, the session
