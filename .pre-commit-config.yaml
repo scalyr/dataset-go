@@ -166,16 +166,23 @@ repos:
       # pre-commit fails the run when a hook modifies a file, so locally the fix
       # only needs staging, and CI still fails on unfixed code. The package-level linters check the
       # root module (examples/* are built by `make build-examples`).
+      # goimports and gofumpt take file names, so pre-commit would split the files
+      # over parallel processes. On a cold build cache each one builds the tool and
+      # one can run the binary while another is still writing it ("Text file busy",
+      # exit 126). `require_serial` runs them one at a time; the hooks that take no
+      # file names run once anyway. scripts/install-dev-tools_test.sh enforces this.
       - id: goimports
         name: goimports
         entry: scripts/go-tool.sh goimports -w
         language: system
         types: [go]
+        require_serial: true
       - id: gofumpt
         name: gofumpt
         entry: scripts/go-tool.sh gofumpt -w
         language: system
         types: [go]
+        require_serial: true
       - id: golangci-lint
         name: golangci-lint
         entry: scripts/go-tool.sh golangci-lint run --fix --config=.golangci.yml ./...
