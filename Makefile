@@ -82,6 +82,7 @@ test-scripts: ## Test the shell scripts in scripts/
 	./scripts/check-merge-group_test.sh
 	./scripts/bench-compare_test.sh
 	./scripts/fuzz_test.sh
+	./scripts/fuzz-ci_test.sh
 
 .PHONY: build
 build:

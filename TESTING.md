@@ -11,7 +11,7 @@ Where the tests are, how to run them, and what CI runs. The rules for writing te
 | Long-running tests (more than a few seconds) | `*_long_running_test.go`, `//go:build long_running` | `make test` | Unit Tests |
 | Example tests | `examples/*/main_test.go`, one Go module each | `make build-examples` | Check code quality |
 | Script tests | `scripts/*_test.sh`, offline, fake binaries on `PATH` | `make test-scripts` | Check code quality |
-| Fuzz targets | `Fuzz*` functions in `pkg/*/*_test.go`, seeds in `pkg/*/testdata/fuzz/<Target>/` | seeds: `make test`; fuzzing: `make fuzz FUZZ=<Target> FUZZTIME=30s` (`make fuzz-targets` lists them; `FUZZ_PARALLEL=4` workers by default, memory grows with it) | Unit Tests (seeds only) |
+| Fuzz targets | `Fuzz*` functions in `pkg/*/*_test.go`, seeds in `pkg/*/testdata/fuzz/<Target>/` | seeds: `make test`; fuzzing: `make fuzz FUZZ=<Target> FUZZTIME=30s` (`make fuzz-targets` lists them; `FUZZ_PARALLEL=4` workers by default, memory grows with it) | Unit Tests (seeds only), Fuzz (nightly exploration) |
 | Benchmarks | `*_bench_test.go` | `make bench`, `make bench-compare BASE=main` | Benchmarks (informational) |
 | Stress test | `examples/stress` | `make stress-test` | Stress Tests |
 | Consumer tests | contrib's `exporter/datasetexporter`, with this checkout `replace`d in | `make test-otel-contrib` (network) | OTel Contrib Tests |
@@ -27,6 +27,19 @@ Go runs the seed corpus of a fuzz target as an ordinary test, so `make test` and
 panics or hangs, that a payload is valid JSON within the 6 MB API limit and only a request envelope larger than the
 buffer's own count, and that enqueued = processed + dropped + broken for the events and buffers of the client. A crash is written to `testdata/fuzz/<Target>/`: fix the bug and commit that file.
 Inputs of megabytes (the escaped-key trimming bug needed about 6 MB) are built in the harness from a small seed.
+
+The `Fuzz` workflow (`.github/workflows/fuzz.yaml`) explores every target of `make fuzz-targets` for 10 minutes each
+night at 02:00 UTC, one job per target, so a new `Fuzz` function is picked up without editing the workflow. It has no
+`pull_request` or `push` trigger, so a new finding cannot fail an unrelated PR or block Dependabot. A failed run is
+reported in `#eng-dataset-o11y` (as the secrets scan is) and is visible in the Actions tab. Start one by hand with
+`gh workflow run fuzz.yaml -f fuzztime=2m` (a duration like `90s`, `10m` or `1h`; a job is cut off after 60 minutes).
+
+When a leg fails, its job summary lists the crashing inputs and the `go test` command that reproduces them, and the
+artifact `fuzz-crashers-<Target>` holds the files. To turn a crasher into a seed: download the artifact into the repo
+root (`gh run download <run-id> -n fuzz-crashers-<Target>`; it unpacks to `pkg/<pkg>/testdata/fuzz/<Target>/<hash>`),
+reproduce it with `go test -race ./pkg/<pkg> -run '^<Target>$'`, fix the bug, and commit the file with the fix. It
+then runs as an ordinary test from then on. If the job summary says no crashing input was written, the cause is in the
+job log (a build error, an out-of-memory kill or the time limit).
 
 ## Test helpers
 
