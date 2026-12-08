@@ -119,7 +119,7 @@ func TestDataConfigUpdate(t *testing.T) {
 
 func TestDataConfigNewDefaultToString(t *testing.T) {
 	cfg := NewDefaultDataSetBufferSettings()
-	assert.Equal(t, "MaxLifetime: 5s, PurgeOlderThan: 30s, MaxSize: 6225920, GroupBy: [], RetryRandomizationFactor: 0.500000, RetryMultiplier: 1.500000, RetryInitialInterval: 5s, RetryMaxInterval: 30s, RetryMaxElapsedTime: 5m0s, RetryShutdownTimeout: 30s, MaxParallelOutgoing: 100, MaxSessions: 50000", cfg.String())
+	assert.Equal(t, "MaxLifetime: 5s, PurgeOlderThan: 30s, MaxSize: 6225920, GroupBy: [], RetryRandomizationFactor: 0.500000, RetryMultiplier: 1.500000, RetryInitialInterval: 5s, RetryMaxInterval: 30s, RetryMaxElapsedTime: 5m0s, RetryShutdownTimeout: 30s, MaxParallelOutgoing: 4, MaxSessions: 50000", cfg.String())
 }
 
 func TestDataConfigNewDefaultIsValid(t *testing.T) {
@@ -254,4 +254,12 @@ func TestEffectiveMaxSessions(t *testing.T) {
 	cfg, err := New(WithMaxSessions(3))
 	assert.NoError(t, err)
 	assert.Equal(t, 3, cfg.EffectiveMaxSessions())
+}
+
+// Few senders by default: each request in flight holds a whole payload.
+func TestDefaultMaxParallelOutgoing(t *testing.T) {
+	cfg := NewDefaultDataSetBufferSettings()
+	assert.Equal(t, 4, DefaultMaxParallelOutgoing)
+	assert.Equal(t, DefaultMaxParallelOutgoing, cfg.MaxParallelOutgoing)
+	assert.NoError(t, cfg.Validate())
 }

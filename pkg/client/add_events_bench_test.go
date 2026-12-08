@@ -153,7 +153,8 @@ type addEventsCase struct {
 const benchLifetime = 20 * time.Millisecond
 
 // benchServerDelay is the server's answer time for delay/.... The client sends
-// one buffer at a time, so an op takes at least sessions times this.
+// up to MaxParallelOutgoing (4 by default) buffers at a time, so an op takes
+// at least sessions / MaxParallelOutgoing times this.
 const benchServerDelay = 5 * time.Millisecond
 
 // BenchmarkAddEvents measures the whole client: AddEvents, the session
@@ -181,7 +182,7 @@ const benchServerDelay = 5 * time.Millisecond
 //     sends the payload twice. The client waits before retrying, so read
 //     cpu-ns/op.
 //   - delay/...: as lifetime/..., with a server that takes benchServerDelay
-//     per request. Sends are serialised, so ns/op grows with the session count.
+//     per request. Up to MaxParallelOutgoing requests overlap.
 //
 // cpu-ns/op is the process CPU time (user + system, all goroutines including
 // the server's) per op, on Unix only. Each op also copies its events, because
@@ -316,6 +317,7 @@ func benchmarkAddEvents(b *testing.B, tc addEventsCase) {
 		return nil
 	}
 	buffersSent := uint64(0)
+	eventsPublished := uint64(0)
 	op := func() {
 		var wg sync.WaitGroup
 		errs := make(chan error, tc.callers)
@@ -331,6 +333,34 @@ func benchmarkAddEvents(b *testing.B, tc addEventsCase) {
 		}
 		timeout := time.NewTimer(60 * time.Second)
 		defer timeout.Stop()
+		if tc.flush == byLifetime {
+			// A MaxLifetime tick can cut a session's events into two
+			// buffers when the session goroutine does not run for 20 ms,
+			// which parallel senders on few CPUs make likely. So wait until
+			// every event of the op is in a buffer, and every buffer is
+			// processed, instead of counting one buffer per session.
+			// Block between checks, so that the wait does not add to
+			// cpu-ns/op: a received buffer or a 1 ms tick wakes it.
+			eventsPublished += uint64(eventsPerOp)
+			tick := time.NewTicker(time.Millisecond)
+			defer tick.Stop()
+			for client.statistics.EventsProcessed() < eventsPublished ||
+				client.statistics.BuffersProcessed() < client.statistics.BuffersEnqueued() {
+				select {
+				case <-received:
+				case <-tick.C:
+				case <-timeout.C:
+					b.Fatalf("events published %d of %d, buffers processed %d of %d",
+						client.statistics.EventsProcessed(), eventsPublished,
+						client.statistics.BuffersProcessed(), client.statistics.BuffersEnqueued())
+				}
+			}
+			// a processed buffer has been received, see the handler
+			for len(received) > 0 {
+				<-received
+			}
+			return
+		}
 		for i := 0; i < tc.sessions; i++ {
 			select {
 			case <-received:
@@ -376,6 +406,13 @@ func benchmarkAddEvents(b *testing.B, tc addEventsCase) {
 			want, stats.EventsProcessed(), stats.EventsDropped(), stats.EventsBroken())
 	}
 	wantRequests := uint64((ops + 1) * tc.sessions)
+	if tc.flush == byLifetime {
+		// one request per buffer, which is at least one per session per op
+		wantRequests = stats.BuffersEnqueued()
+		if least := uint64((ops + 1) * tc.sessions); wantRequests < least {
+			b.Fatalf("client sent %d buffers, want at least %d", wantRequests, least)
+		}
+	}
 	if st := server.Stats(); st.Failures != 0 || st.Requests != wantRequests {
 		b.Fatalf("server saw %d requests (%d failed), want %d", st.Requests, st.Failures, wantRequests)
 	}

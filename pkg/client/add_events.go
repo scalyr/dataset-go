@@ -335,6 +335,13 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 		client.statistics.SessionsClosedAdd(1)
 	}()
 
+	// DataSet accepts one request at a time per session (D1), and mainLoop
+	// sends buffers in parallel, so a buffer is published only once the
+	// session's gate is free, see sendGate.
+	publishWith := func(buf *buffer.Buffer, gate *sendGate) *buffer.Buffer {
+		client.publishBuffer(buf, gate)
+		return client.newBufferForEvents(buf.Session, buf.SessionInfo())
+	}
 	publish := func(key string, buf *buffer.Buffer) *buffer.Buffer {
 		if buf == nil {
 			return nil
@@ -342,8 +349,7 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 		if !buf.HasEvents() {
 			return buf
 		}
-		client.publishBuffer(buf)
-		return client.newBufferForEvents(buf.Session, buf.SessionInfo())
+		return publishWith(buf, client.acquireSendGate(key))
 	}
 
 	process := func(buf *buffer.Buffer, bundle EventWithMeta) *buffer.Buffer {
@@ -443,8 +449,14 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 			tickerLifetime.Reset(lifeTime)
 			tickerPurge.Reset(purgeTime)
 		case <-tickerLifetime.C:
-			// client.Logger.Debug("Processing life-time ticker for key", zap.String("key", key))
-			buf = publish(key, buf)
+			// While the previous buffer is in flight, keep filling this one
+			// instead of waiting here, where the session would take no
+			// events. It is published at a later tick, or when it is full.
+			if buf != nil && buf.HasEvents() {
+				if gate := client.tryAcquireSendGate(key); gate != nil {
+					buf = publishWith(buf, gate)
+				}
+			}
 		case <-tickerPurge.C:
 			// client.Logger.Debug("Processing purge ticker for key", zap.String("key", key))
 			// if buffer is null => we haven't received event
@@ -455,6 +467,9 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 			// Every event resets tickerPurge, so a tick means no event for
 			// purgeTime. The age of buf does not: the MaxLifetime ticker
 			// replaces buf with an empty one after the last event.
+			// A buffer of the session can still be in flight, or be
+			// published below by the drain, after this goroutine returns.
+			// A session reopened for the key waits for it at its gate.
 			if buf.CountEvents() == 0 {
 				client.Logger.Info("Purging key", zap.String("key", key))
 				if client.beforePurgeHook != nil {
