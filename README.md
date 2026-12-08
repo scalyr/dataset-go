@@ -82,7 +82,7 @@ tool, so your run and CI's run are identical:
 - pre-commit itself and the Python tools (pre-commit-hooks, shellcheck, actionlint, zizmor,
   check-jsonschema) are pinned, with hashes, in [`uv.lock`](uv.lock). You declare them in
   [`pyproject.toml`](pyproject.toml). Hooks call them with `uv run --frozen`.
-- The Go tools (goimports, gofumpt, golangci-lint, errcheck, staticcheck) are pinned in
+- The Go tools (goimports, gofumpt, golangci-lint, errcheck, staticcheck, nilaway) are pinned in
   [`tools/go.mod`](tools/go.mod). Hooks call them with [`scripts/go-tool.sh`](scripts/go-tool.sh).
 
 Dependabot bumps both every week (see "Automated updates"). To bump them by hand, run
