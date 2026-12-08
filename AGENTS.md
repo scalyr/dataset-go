@@ -178,6 +178,8 @@ it. The rules:
   `.golangci.yml` also fails the build on `panic`, `os.Exit`, `log.Fatal*`/`log.Panic*` (also the `*log.Logger` methods) and zap `Fatal`/`Panic`/`DPanic` in
   non-test code, on unchecked type assertions and on ignored `json.Marshal` errors, because a crash here takes down
   the collector process. Return an error or drop and count the data instead.
+  The `nilaway` hook (part of `make lint`; alone: `pre-commit run nilaway --all-files`) fails on a possible nil
+  dereference in non-test code. Check the nil case instead of silencing the finding.
 - Commits use Conventional Commits with the Jira key, e.g. `fix(client): [DPDV-20058] drop oversized
   bundles instead of exiting`. PRs follow `.github/pull_request_template.md`.
 - `examples/*` are separate Go modules that `replace` the root module with `../..`. If you change a

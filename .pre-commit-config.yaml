@@ -189,6 +189,18 @@ repos:
         language: system
         types: [go]
         pass_filenames: false
+      # nilaway reports flows of nil to a dereference. -include-pkgs limits the
+      # analysis to this module: it also reads the standard library, and then
+      # reports `resp` from net/http.Client.Do as possibly nil after an `err` check.
+      # -exclude-test-files drops the flows that start or end in a _test.go file
+      # (tests call New() and dereference the result without a nil check).
+      # Run it alone with `pre-commit run nilaway --all-files`.
+      - id: nilaway
+        name: nilaway
+        entry: scripts/go-tool.sh nilaway -include-pkgs=github.com/scalyr/dataset-go -exclude-test-files ./...
+        language: system
+        types: [go]
+        pass_filenames: false
       # Unlike golangci-lint (`run.tests: false`), these two also check tests.
       - id: errcheck
         name: errcheck
