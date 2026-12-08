@@ -12,6 +12,8 @@ on:
       - main
   schedule:
     - cron: '0 6 * * *'
+  # Runs everything, never skips; see the versions job.
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -36,19 +38,71 @@ jobs:
 
   # Computes the Go versions at run time (go.mod floor up to the latest supported
   # release, see scripts/go-versions.sh), so nothing can drift from go.mod.
+  #
+  # It also decides whether a scheduled run has anything to do: the nightly run
+  # skips the stress-tests job (and still ends green) when nothing it exercises
+  # changed since the last successful scheduled run and the Go matrix is the
+  # same, see scripts/skip-unchanged.sh. Every other event, and a manual run,
+  # runs in full. A new Go release changes the matrix, so it still gets its
+  # nightly run.
   versions:
     name: Resolve Go versions
     runs-on: ubuntu-latest
+    # actions: read lets skip-unchanged.sh list this workflow's earlier runs and
+    # their artifacts. Only this job gets it.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       primary: ${{ steps.read.outputs.primary }}
       matrix: ${{ steps.read.outputs.matrix }}
+      changed: ${{ steps.changes.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # the last successful run's commit has to be in the clone
+          fetch-depth: 0
       - id: read
         shell: bash  # adds -o pipefail, so a script failure is not masked by tee
         run: ./scripts/go-versions.sh | tee -a "$GITHUB_OUTPUT"
+      # Relevant paths: scripts/run-stress-test.sh builds and runs examples/stress, which uses the library.
+      # A failure of this step must not fail the run: an empty `changed` output
+      # runs everything.
+      - id: changes
+        shell: bash  # adds -o pipefail
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          MATRIX: ${{ steps.read.outputs.matrix }}
+        run: |
+          ./scripts/skip-unchanged.sh stress-tests.yaml \
+            pkg internal examples go.mod go.sum \
+            scripts/run-stress-test.sh scripts/go-versions.sh scripts/skip-unchanged.sh .github/workflows/stress-tests.yaml | tee -a "$GITHUB_OUTPUT"
+      - name: Summarise the decision
+        env:
+          CHANGED: ${{ steps.changes.outputs.changed }}
+          REASON: ${{ steps.changes.outputs.reason }}
+        run: |
+          if [[ "${CHANGED}" == "false" ]]; then
+            echo "Skipped: ${REASON}" >>"$GITHUB_STEP_SUMMARY"
+          else
+            echo "Running: ${REASON:-the decision step failed, running to be safe}" >>"$GITHUB_STEP_SUMMARY"
+          fi
+      # The next scheduled run reads the matrix from the name of this artifact,
+      # also when this run skips, so a skipped run stays a valid baseline.
+      - name: Record the Go matrix
+        if: github.event_name == 'schedule' && steps.changes.outputs.matrix_key != ''
+        env:
+          MATRIX: ${{ steps.read.outputs.matrix }}
+        run: echo "${MATRIX}" >"${RUNNER_TEMP}/go-matrix.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'schedule' && steps.changes.outputs.matrix_key != ''
+        with:
+          name: go-matrix-${{ steps.changes.outputs.matrix_key }}
+          path: ${{ runner.temp }}/go-matrix.json
+          retention-days: 14
 
   stress-tests:
     strategy:
@@ -58,7 +112,7 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     needs: [pre_job, versions]
-    if: ${{ needs.pre_job.outputs.should_skip != 'true' || github.ref_name == 'main' }}
+    if: ${{ (needs.pre_job.outputs.should_skip != 'true' || github.ref_name == 'main') && needs.versions.outputs.changed != 'false' }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,7 +146,8 @@ jobs:
           VERSIONS: ${{ needs.versions.result }}
           JOB: ${{ needs.stress-tests.result }}
           SKIPPED_AS_DUPLICATE: ${{ needs.pre_job.outputs.should_skip }}
+          CHANGED: ${{ needs.versions.outputs.changed }}
         run: |
-          echo "versions=${VERSIONS} stress-tests=${JOB} skipped_as_duplicate=${SKIPPED_AS_DUPLICATE}"
+          echo "versions=${VERSIONS} stress-tests=${JOB} skipped_as_duplicate=${SKIPPED_AS_DUPLICATE} changed=${CHANGED}"
           [[ "${VERSIONS}" == success ]] || exit 1
-          [[ "${JOB}" == success || ( "${JOB}" == skipped && "${SKIPPED_AS_DUPLICATE}" == true ) ]]
+          [[ "${JOB}" == success || ( "${JOB}" == skipped && ( "${SKIPPED_AS_DUPLICATE}" == true || "${CHANGED}" == false ) ) ]]

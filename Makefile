@@ -84,6 +84,7 @@ test-scripts: ## Test the shell scripts in scripts/
 	./scripts/fuzz_test.sh
 	./scripts/fuzz-ci_test.sh
 	./scripts/fuzz-changed_test.sh
+	./scripts/skip-unchanged_test.sh
 
 .PHONY: build
 build:

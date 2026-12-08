@@ -40,6 +40,17 @@ the last successful scheduled run (`scripts/fuzz-changed.sh`). Docs and other wo
 is not a baseline, so an unfixed crash is fuzzed and reported again each night until the fix lands. A manual run always
 fuzzes, so force one with `gh workflow run fuzz.yaml -f fuzztime=2m`.
 
+The nightly (06:00 UTC) runs of `Unit Tests` and `Stress Tests` are skipped too, and end green (the `... result`
+jobs accept the skipped matrix), when both hold: no file the workflow exercises differs from the commit of the last
+successful scheduled run of that workflow on `main` (`pkg/`, `internal/`, `examples/`, `go.mod`, `go.sum`, the scripts
+and, for `Unit Tests`, `test/`, `tools/` and the `Makefile`, plus the workflow file; docs and other workflows do not
+count), and the Go version matrix (`scripts/go-versions.sh`) is the one that run recorded, as the name of its
+`go-matrix-<versions>` artifact. A new Go release changes the matrix, so it still gets its nightly run. Pull request,
+merge queue and `main` push runs, and manual ones, always run in full. Anything the decision cannot read (no earlier
+run, an API error, an expired artifact) runs everything, so the first nightly after the change always runs and records
+the matrix. Force a nightly-style run with `gh workflow run unit-tests.yaml` or `gh workflow run stress-tests.yaml`
+(`scripts/skip-unchanged.sh` has the rules; `Fuzz` uses it as well).
+
 When a leg fails, its job summary lists the crashing inputs and the `go test` command that reproduces them, and the
 artifact `fuzz-crashers-<Target>` holds the files. To turn a crasher into a seed: download the artifact into the repo
 root (`gh run download <run-id> -n fuzz-crashers-<Target>`; it unpacks to `pkg/<pkg>/testdata/fuzz/<Target>/<hash>`),
