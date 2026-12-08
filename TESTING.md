@@ -35,8 +35,8 @@ notifies anyone, so look for a red `Fuzz` run in the Actions tab. Start one by h
 `gh workflow run fuzz.yaml -f fuzztime=2m` (a duration like `90s`, `10m` or `1h`; a job is cut off after 60 minutes).
 
 A scheduled run is skipped, and ends green, when no file that can change a fuzz result (`pkg/`, which includes the
-corpus, `internal/`, `go.mod`, `go.sum`, the `Makefile`, `scripts/fuzz*` and the workflow) differs from the commit of
-the last successful scheduled run (`scripts/fuzz-changed.sh`). Docs and other workflows do not count. A run that failed
+corpus, `internal/`, `go.mod`, `go.sum`, the `Makefile`, `scripts/fuzz*`, `scripts/skip-unchanged.sh` and the workflow) differs from the commit of
+the last successful scheduled run (`scripts/skip-unchanged.sh`). Docs and other workflows do not count. A run that failed
 is not a baseline, so an unfixed crash is fuzzed and reported again each night until the fix lands. A manual run always
 fuzzes, so force one with `gh workflow run fuzz.yaml -f fuzztime=2m`.
 
@@ -49,7 +49,7 @@ count), and the Go version matrix (`scripts/go-versions.sh`) is the one that run
 merge queue and `main` push runs, and manual ones, always run in full. Anything the decision cannot read (no earlier
 run, an API error, an expired artifact) runs everything, so the first nightly after the change always runs and records
 the matrix. Force a nightly-style run with `gh workflow run unit-tests.yaml` or `gh workflow run stress-tests.yaml`
-(`scripts/skip-unchanged.sh` has the rules; `Fuzz` uses it as well).
+(`scripts/skip-unchanged.sh` has the rules; `Fuzz` calls it as well).
 
 When a leg fails, its job summary lists the crashing inputs and the `go test` command that reproduces them, and the
 artifact `fuzz-crashers-<Target>` holds the files. To turn a crasher into a seed: download the artifact into the repo

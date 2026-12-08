@@ -87,6 +87,21 @@ docs=$(commit docs README.md AGENTS.md TESTING.md docs/ARCHITECTURE.md .github/w
 code=$(commit code pkg/a/a.go)
 example=$(commit example examples/stress/main.go)
 wf=$(commit workflow .github/workflows/unit-tests.yaml)
+corpus=$(commit corpus pkg/a/testdata/fuzz/FuzzX/seed1)
+internal=$(commit internal internal/eventgen/g.go)
+gomod=$(commit gomod go.sum)
+mk=$(commit makefile Makefile)
+fz=$(commit fuzzscript scripts/fuzz-ci.sh)
+decider=$(commit decider scripts/skip-unchanged.sh)
+fzwf=$(commit fuzzworkflow .github/workflows/fuzz.yaml)
+
+# call_paths WORKFLOW : the arguments of its skip-unchanged.sh call after the
+# workflow file name, one per line, quotes removed (the call may span lines)
+call_paths() {
+  awk '/skip-unchanged.sh [a-z-]+\.yaml/ {f=1}
+    f {print; if ($0 !~ /\\$/) exit}' "$1" |
+    sed -e 's/|.*$//' -e 's/\\$//' -e "s/'//g" -e 's/^.*skip-unchanged.sh [a-z-]*\.yaml//' | tr -s ' ' '\n' | sed '/^$/d'
+}
 
 paths=(pkg internal examples test go.mod go.sum Makefile tools scripts/go-versions.sh .github/workflows/unit-tests.yaml)
 matrix='["1.24","1.25"]'
@@ -145,6 +160,41 @@ run_case schedule "${docs} 11" "${art}" "${docs}" '["1.25"]'
 expect "single-version matrix, different from the baseline: run" true
 run_case schedule "${docs} 11" "go-matrix-1.25" "${docs}" '["1.25"]'
 expect "single-version matrix, same as the baseline: skip" false
+
+# the fuzz workflow: its own path list (parsed from fuzz.yaml, so this follows the
+# call), the corpus under pkg/ counts, no MATRIX
+fuzz_paths=()
+while IFS= read -r p; do fuzz_paths+=("${p}"); done < <(call_paths "${here}/../.github/workflows/fuzz.yaml")
+run_fuzz() { # BASE_SHA CHECKOUT
+  local saved=("${paths[@]}")
+  paths=("${fuzz_paths[@]}")
+  run_case schedule "$1 11" "" "$2" ""
+  paths=("${saved[@]}")
+}
+if [[ ${#fuzz_paths[@]} -ge 7 ]]; then pass "fuzz.yaml: the path list was read from the workflow"; else fail "fuzz.yaml: the path list was read from the workflow" "${fuzz_paths[*]}"; fi
+run_fuzz "${docs}" "${docs}"
+expect "fuzz: same commit as the last run: skip" false
+run_fuzz "${code}" "${wf}"
+expect "fuzz: only examples and another workflow changed: skip" false
+run_fuzz "${wf}" "${corpus}"
+expect "fuzz: a corpus seed added under pkg/*/testdata/fuzz: run" true "pkg/a/testdata/fuzz/FuzzX/seed1"
+run_fuzz "${corpus}" "${internal}"
+expect "fuzz: internal changed: run" true
+run_fuzz "${internal}" "${gomod}"
+expect "fuzz: go.sum changed: run" true
+run_fuzz "${gomod}" "${mk}"
+expect "fuzz: Makefile changed: run" true
+run_fuzz "${mk}" "${fz}"
+expect "fuzz: a fuzz script changed: run" true
+run_fuzz "${fz}" "${decider}"
+expect "fuzz: the decision script changed: run" true
+run_fuzz "${decider}" "${fzwf}"
+expect "fuzz: the fuzz workflow changed: run" true
+run_fuzz "${base}" "${docs}"
+expect "fuzz: the fuzz workflow edited in a docs commit still counts: run" true
+run_fuzz "${fzwf}" "${fzwf}"
+expect "fuzz: unchanged again after a run: skip" false
+if [[ $(wc -l <<<"${out}" | tr -d ' ') -eq 2 ]]; then pass "fuzz: no MATRIX gives two output lines"; else fail "fuzz: no MATRIX gives two output lines" "${out}"; fi
 
 # fail open
 run_case schedule "" "${art}" "${docs}"
@@ -246,6 +296,31 @@ for pair in "unit-tests.yaml:build" "stress-tests.yaml:stress-tests"; do
     pass "${file}: the matrix upload overwrites, so a re-run of the job does not fail"
   else
     fail "${file}: the matrix upload overwrites, so a re-run of the job does not fail"
+  fi
+done
+
+# conformance: fuzz.yaml gates the fuzz job on changed and grants actions: read once
+fz_file="${here}/../.github/workflows/fuzz.yaml"
+if grep -q "needs.versions.outputs.changed == 'true'" "${fz_file}"; then pass "fuzz.yaml: the fuzz job is gated on changed"; else fail "fuzz.yaml: the fuzz job is gated on changed"; fi
+if [[ $(grep -cE '^ +actions: read$' "${fz_file}") -eq 1 ]]; then pass "fuzz.yaml: actions: read is granted once, to the versions job"; else fail "fuzz.yaml: actions: read is granted once, to the versions job"; fi
+if ! grep -q "MATRIX:" "${fz_file}"; then pass "fuzz.yaml: passes no MATRIX (the Go version does not count)"; else fail "fuzz.yaml: passes no MATRIX"; fi
+
+# conformance: every path a workflow gives the script is real (exists, or a glob that matches),
+# and each workflow lists itself and the decision script
+root="${here}/.."
+for file in unit-tests.yaml stress-tests.yaml fuzz.yaml; do
+  given=()
+  while IFS= read -r p; do given+=("${p}"); done < <(call_paths "${root}/.github/workflows/${file}")
+  bad=""
+  for g in "${given[@]}"; do
+    # shellcheck disable=SC2086  # the glob is meant to expand
+    if ! compgen -G "${root}/${g}" >/dev/null; then bad="${bad} ${g}"; fi
+  done
+  if [[ ${#given[@]} -gt 0 && -z "${bad}" ]]; then pass "${file}: every path given to skip-unchanged.sh exists"; else fail "${file}: every path given to skip-unchanged.sh exists" "missing:${bad}"; fi
+  if printf '%s\n' "${given[@]}" | grep -qx ".github/workflows/${file}" && printf '%s\n' "${given[@]}" | grep -qx "scripts/skip-unchanged.sh"; then
+    pass "${file}: lists itself and the decision script"
+  else
+    fail "${file}: lists itself and the decision script"
   fi
 done
 

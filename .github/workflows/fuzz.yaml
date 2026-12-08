@@ -8,7 +8,7 @@ name: Fuzz
 #
 # A scheduled run is skipped (and ends green) when nothing that can change a
 # fuzz result differs from the last successful scheduled run, see
-# scripts/fuzz-changed.sh. A manual run always fuzzes.
+# scripts/skip-unchanged.sh. A manual run always fuzzes.
 #
 # Not a required check, so it needs no merge_group trigger. Run it by hand with
 #   gh workflow run fuzz.yaml -f fuzztime=2m
@@ -37,7 +37,7 @@ jobs:
   versions:
     name: Resolve Go versions and fuzz targets
     runs-on: ubuntu-latest
-    # actions: read lets fuzz-changed.sh list this workflow's earlier runs. Only
+    # actions: read lets skip-unchanged.sh list this workflow's earlier runs. Only
     # this job gets it; the fuzz job keeps the workflow's contents: read.
     permissions:
       contents: read
@@ -69,12 +69,20 @@ jobs:
       # A scheduled run fuzzes only when the code, the corpus or the fuzz setup
       # differs from the last successful scheduled run, see the script's header.
       # A manual run always fuzzes. A skipped run still ends green.
+      # What can change a fuzz result: the code and its corpus (pkg/, which holds
+      # pkg/*/testdata/fuzz/), shared helpers (internal/), the module files, the
+      # Makefile that maps targets to packages, the fuzz scripts, the decision
+      # script and this workflow. Docs and the other workflows cannot. The Go
+      # version does not count: this workflow fuzzes with one version, so it
+      # passes no MATRIX.
       - id: changes
         shell: bash  # adds -o pipefail
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
-        run: ./scripts/fuzz-changed.sh | tee -a "$GITHUB_OUTPUT"
+        run: |
+          ./scripts/skip-unchanged.sh fuzz.yaml \
+            pkg internal go.mod go.sum Makefile 'scripts/fuzz*' scripts/skip-unchanged.sh .github/workflows/fuzz.yaml | tee -a "$GITHUB_OUTPUT"
       - name: Summarise the decision
         env:
           CHANGED: ${{ steps.changes.outputs.changed }}
