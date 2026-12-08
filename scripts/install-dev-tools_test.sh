@@ -243,6 +243,55 @@ else
   fail "every hook is local and runs a pinned tool" "${unpinned}"
 fi
 
+# Hooks that run a Go tool and take file names must set `require_serial: true`.
+# Without it pre-commit runs several processes at once, and on a cold build cache
+# they race to build the same tool binary ("Text file busy"). Prints one line per
+# violating hook of the config file given as $1.
+parallel_go_hooks() {
+  awk '
+    function check() {
+      if (id != "" && gotool && !nofiles && !serial) print id
+    }
+    /^ *- id:/ { check(); id = $3; gotool = 0; nofiles = 0; serial = 0 }
+    /^ *entry: *scripts\/go-tool\.sh / { gotool = 1 }
+    /^ *pass_filenames: *false/ { nofiles = 1 }
+    /^ *require_serial: *true/ { serial = 1 }
+    END { check() }
+  ' "$1"
+}
+parallel=$(parallel_go_hooks "${repo_root}/.pre-commit-config.yaml")
+if [[ -z "${parallel}" ]]; then
+  pass "Go hooks that take file names run serially"
+else
+  fail "Go hooks that take file names run serially" "missing require_serial: ${parallel//$'\n'/, }"
+fi
+# The check itself: a fixture with one racy hook, one serial and one without file names.
+fixture="${work}/racy-config.yaml"
+cat >"${fixture}" <<'YAML'
+repos:
+  - repo: local
+    hooks:
+      - id: racy
+        entry: scripts/go-tool.sh goimports -w
+        language: system
+      - id: serial
+        entry: scripts/go-tool.sh gofumpt -w
+        language: system
+        require_serial: true
+      - id: once
+        entry: scripts/go-tool.sh staticcheck ./...
+        language: system
+        pass_filenames: false
+      - id: python
+        entry: uv run --frozen codespell
+        language: system
+YAML
+if [[ "$(parallel_go_hooks "${fixture}")" == "racy" ]]; then
+  pass "the serial check flags only a Go hook that takes file names and is not serial"
+else
+  fail "the serial check flags only a Go hook that takes file names and is not serial" "got: $(parallel_go_hooks "${fixture}")"
+fi
+
 echo
 echo "${passed} passed, ${failed} failed"
 [[ "${failed}" == 0 ]]
