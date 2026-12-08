@@ -5,7 +5,8 @@ name order, before it runs contrib's checks. The `OTel Contrib Tests` workflow a
 `make test-otel-contrib` both run that script.
 
 A patch is for a dataset-go change that intentionally changes behavior contrib's exporter tests
-assert on. The matching contrib change can only land in the Renovate PR that bumps dataset-go to
+assert on, or that contrib's lint rejects (for example SA1019 on a newly deprecated identifier
+contrib uses). The matching contrib change can only land in the Renovate PR that bumps dataset-go to
 the release containing that change. Until then, the patch lets this repo's contrib check stay
 green and show that nothing else breaks.
 
@@ -17,4 +18,5 @@ green and show that nothing else breaks.
   `skipped, contrib already contains it; delete the patch`.
 - **Skipped, not fatal:** a patch that does not apply is skipped and logged. It does not fail
   the run, because contrib main keeps moving. A skipped patch that is still needed shows up as
-  the contrib test it was meant to fix failing.
+  the contrib test it was meant to fix failing, or, for a lint patch, as contrib's `make lint`
+  step failing.
