@@ -19,6 +19,7 @@ package config
 import (
 	"fmt"
 	"net/url"
+	"reflect"
 
 	"github.com/scalyr/dataset-go/pkg/server_host_config"
 
@@ -102,6 +103,12 @@ func WithDebug(debug bool) DataSetConfigOption {
 	}
 }
 
+// FromEnv reads the endpoint (SCALYR_SERVER) and the tokens
+// (SCALYR_WRITELOG_TOKEN, SCALYR_READLOG_TOKEN, SCALYR_WRITECONFIG_TOKEN,
+// SCALYR_READCONFIG_TOKEN) from the environment. A variable that is unset or
+// empty changes nothing, and a value already set by an earlier option wins over
+// the environment. Buffer and server host settings that no earlier option set
+// get their defaults; settings that were set are kept as they are.
 func FromEnv() DataSetConfigOption {
 	return func(c *DataSetConfig) error {
 		if c.Tokens.WriteLog == "" {
@@ -119,11 +126,28 @@ func FromEnv() DataSetConfigOption {
 		if c.Endpoint == "" {
 			c.Endpoint = osUtil.GetEnvVariableOrDefault("SCALYR_SERVER", "")
 		}
-		c.BufferSettings = buffer_config.NewDefaultDataSetBufferSettings()
-		c.ServerHostSettings = server_host_config.NewDefaultDataSetServerHostSettings()
-		c.Debug = DebugModeDefault
+		// The environment has no variables for these. Fill in the defaults only
+		// when no option has set them, so New(FromEnv()) stays valid and
+		// New(WithBufferSettings(x), FromEnv()) keeps x. Debug's default is
+		// false, its zero value, so it needs nothing.
+		if bufferSettingsUnset(c.BufferSettings) {
+			c.BufferSettings = buffer_config.NewDefaultDataSetBufferSettings()
+		}
+		if c.ServerHostSettings == (server_host_config.DataSetServerHostSettings{}) {
+			c.ServerHostSettings = server_host_config.NewDefaultDataSetServerHostSettings()
+		}
 		return nil
 	}
+}
+
+// bufferSettingsUnset reports whether every field is zero. An empty GroupBy
+// counts as unset whether it is nil or not.
+func bufferSettingsUnset(b buffer_config.DataSetBufferSettings) bool {
+	if len(b.GroupBy) != 0 {
+		return false
+	}
+	b.GroupBy = nil
+	return reflect.ValueOf(b).IsZero()
 }
 
 func New(opts ...DataSetConfigOption) (*DataSetConfig, error) {
@@ -181,7 +205,7 @@ func (cfg *DataSetConfig) Validate() error {
 		return fmt.Errorf("buffer settings are invalid: %w", bufferErr)
 	}
 	serverHostErr := cfg.ServerHostSettings.Validate()
-	if bufferErr != nil {
+	if serverHostErr != nil {
 		return fmt.Errorf("server host settings are invalid: %w", serverHostErr)
 	}
 	return nil

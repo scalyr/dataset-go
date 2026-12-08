@@ -21,13 +21,16 @@ import (
 	"net/http"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/scalyr/dataset-go/pkg/version"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/scalyr/dataset-go/pkg/buffer_config"
 	"github.com/scalyr/dataset-go/pkg/config"
+	"github.com/scalyr/dataset-go/pkg/server_host_config"
 	"go.uber.org/zap"
 )
 
@@ -45,6 +48,39 @@ func TestNewClient(t *testing.T) {
 	assert.Equal(t, sc4.Config.Tokens.WriteLog, "writelog")
 	assert.Equal(t, sc4.Config.Tokens.ReadConfig, "readconfig")
 	assert.Equal(t, sc4.Config.Tokens.WriteConfig, "writeconfig")
+}
+
+// Settings applied before FromEnv reach the client; FromEnv used to replace
+// them with the defaults.
+func TestNewClientKeepsSettingsAppliedBeforeFromEnv(t *testing.T) {
+	t.Setenv("SCALYR_SERVER", "https://test")
+	t.Setenv("SCALYR_WRITELOG_TOKEN", "writelog")
+	def := buffer_config.NewDefaultDataSetBufferSettings()
+	buf, err := def.WithOptions(
+		buffer_config.WithMaxLifetime(2*time.Second),
+		buffer_config.WithPurgeOlderThan(time.Minute),
+		buffer_config.WithMaxParallelOutgoing(7),
+		buffer_config.WithMaxSessions(123),
+	)
+	require.NoError(t, err)
+	cfg, err := config.New(
+		config.WithBufferSettings(*buf),
+		config.WithServerHostSettings(server_host_config.DataSetServerHostSettings{ServerHost: "host-a"}),
+		config.WithDebug(true),
+		config.FromEnv(),
+	)
+	require.NoError(t, err)
+	sc, err := NewClient(cfg, nil, zap.Must(zap.NewDevelopment()), nil, nil)
+	require.NoError(t, err)
+	assert.Equal(t, "https://test", sc.Config.Endpoint)
+	assert.Equal(t, "writelog", sc.Config.Tokens.WriteLog)
+	assert.Equal(t, 2*time.Second, sc.Config.BufferSettings.MaxLifetime)
+	assert.Equal(t, time.Minute, sc.Config.BufferSettings.PurgeOlderThan)
+	assert.Equal(t, 7, sc.Config.BufferSettings.MaxParallelOutgoing)
+	assert.Equal(t, 123, sc.Config.BufferSettings.MaxSessions)
+	assert.Equal(t, "host-a", sc.Config.ServerHostSettings.ServerHost)
+	assert.True(t, sc.Config.Debug)
+	assert.Equal(t, "host-a", sc.serverHost)
 }
 
 func TestHttpStatusCodes(t *testing.T) {
