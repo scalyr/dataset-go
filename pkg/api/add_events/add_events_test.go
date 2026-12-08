@@ -18,6 +18,7 @@ package add_events
 
 import (
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 
@@ -253,4 +254,23 @@ func TestCloneWithoutAttrsSerialisesTheOriginalLog(t *testing.T) {
 	ser, err := json.Marshal(clone)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"ts":"12345","log":"L1","attrs":{}}`, string(ser))
+}
+
+// A value that encoding/json rejects cannot be sent, so trimming leaves it out
+// and keeps the attributes that can be sent.
+func TestTrimAttrsDropsValueThatCannotBeEncoded(t *testing.T) {
+	attrs := map[string]interface{}{
+		"ok":     "value",
+		"chan":   make(chan int),
+		"nan":    math.NaN(),
+		"nested": map[string]interface{}{"f": func() {}},
+	}
+	trimmed := TrimAttrs(attrs, 1000)
+	assert.Equal(t, map[string]interface{}{"ok": "value"}, trimmed)
+	_, err := json.Marshal(trimmed)
+	assert.NoError(t, err)
+}
+
+func TestTrimAttrsOnlyUnencodableValues(t *testing.T) {
+	assert.Empty(t, TrimAttrs(map[string]interface{}{"chan": make(chan int)}, 1000))
 }

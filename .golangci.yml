@@ -17,3 +17,24 @@ output:
   # The pre-commit hook fails on the exit status, so a clean run should print
   # nothing; v2 otherwise prints an "N issues." summary even when clean.
   show-stats: false
+
+linters:
+  # Keep the standard set (errcheck, govet, ineffassign, staticcheck, unused) and add
+  # the checks that stop the library from crashing the collector process.
+  default: standard
+  enable:
+    - forbidigo
+    - forcetypeassert
+    - errchkjson
+  settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^panic$
+          msg: do not panic in library code; return an error or drop and count the data
+        - pattern: ^os\.Exit$
+          msg: do not exit the process from library code; return an error
+        - pattern: ^\*?log\.(Logger\.)?(Fatal|Panic)
+          msg: do not exit or panic from library code; return an error
+        - pattern: ^\*?zap\.(Sugared)?Logger\.(Fatal|Panic|DPanic)(f|w|ln)?$
+          msg: Fatal, Panic and DPanic stop the collector; log with Error and return
