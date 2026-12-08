@@ -134,7 +134,6 @@ func TestIdleSessionIsPurgedAfterPurgeOlderThan(t *testing.T) {
 
 	const purge = time.Second
 	cfg := newDataSetConfig(server.URL, *newBufferSettings(
-		buffer_config.WithMaxSize(1000),
 		buffer_config.WithMaxLifetime(20*time.Millisecond),
 		buffer_config.WithPurgeOlderThan(purge),
 	), *newDataSetServerHostSettings())

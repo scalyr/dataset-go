@@ -59,7 +59,6 @@ func TestNewConfigWithProvidedOptions(t *testing.T) {
 	// GIVEN
 	bufCfg, errB := buffer_config.New(
 		buffer_config.WithMaxLifetime(3*time.Second),
-		buffer_config.WithMaxSize(12345),
 		buffer_config.WithGroupBy([]string{"aaa", "bbb"}),
 		buffer_config.WithRetryInitialInterval(8*time.Second),
 		buffer_config.WithRetryMaxInterval(30*time.Second),
@@ -78,7 +77,6 @@ func TestNewConfigWithProvidedOptions(t *testing.T) {
 	assert.Equal(t, DataSetTokens{WriteLog: "writeLogOpt"}, cfg5.Tokens)
 	assert.Equal(t, buffer_config.DataSetBufferSettings{
 		MaxLifetime:          3 * time.Second,
-		MaxSize:              12345,
 		GroupBy:              []string{"aaa", "bbb"},
 		RetryInitialInterval: 8 * time.Second,
 		RetryMaxInterval:     30 * time.Second,
@@ -90,7 +88,6 @@ func TestNewConfigBasedOnExistingWithNewConfigOptions(t *testing.T) {
 	// GIVEN
 	bufCfg, _ := buffer_config.New(
 		buffer_config.WithMaxLifetime(3*time.Second),
-		buffer_config.WithMaxSize(12345),
 		buffer_config.WithGroupBy([]string{"aaa", "bbb"}),
 		buffer_config.WithRetryInitialInterval(8*time.Second),
 		buffer_config.WithRetryMaxInterval(30*time.Second),
@@ -110,7 +107,6 @@ func TestNewConfigBasedOnExistingWithNewConfigOptions(t *testing.T) {
 	// AND
 	bufCfg2, _ := buffer_config.New(
 		buffer_config.WithMaxLifetime(23*time.Second),
-		buffer_config.WithMaxSize(212345),
 		buffer_config.WithGroupBy([]string{"2aaa", "2bbb"}),
 		buffer_config.WithRetryInitialInterval(28*time.Second),
 		buffer_config.WithRetryMaxInterval(230*time.Second),
@@ -132,7 +128,6 @@ func TestNewConfigBasedOnExistingWithNewConfigOptions(t *testing.T) {
 	assert.Equal(t, DataSetTokens{WriteLog: "writeLogOpt1"}, cfg5.Tokens)
 	assert.Equal(t, buffer_config.DataSetBufferSettings{
 		MaxLifetime:          3 * time.Second,
-		MaxSize:              12345,
 		GroupBy:              []string{"aaa", "bbb"},
 		RetryInitialInterval: 8 * time.Second,
 		RetryMaxInterval:     30 * time.Second,
@@ -149,7 +144,6 @@ func TestNewConfigBasedOnExistingWithNewConfigOptions(t *testing.T) {
 	assert.Equal(t, DataSetTokens{WriteLog: "writeLogOpt2"}, cfg6.Tokens)
 	assert.Equal(t, buffer_config.DataSetBufferSettings{
 		MaxLifetime:          23 * time.Second,
-		MaxSize:              212345,
 		GroupBy:              []string{"2aaa", "2bbb"},
 		RetryInitialInterval: 28 * time.Second,
 		RetryMaxInterval:     230 * time.Second,

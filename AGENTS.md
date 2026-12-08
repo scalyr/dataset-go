@@ -22,8 +22,9 @@ Renovate updates that exporter to each new release, so:
   checkout `replace`d in. A failure means your change breaks the consumer, or contrib `main` is
   broken on its own: rerun on `main`, or check the contrib SHA the script prints. The contrib clone
   in `CONTRIB_DIR` is reset to the latest `main` on every run. If your change intentionally
-  breaks a contrib test, add a patch to [`scripts/otel-contrib-patches/`](scripts/otel-contrib-patches/README.md)
-  that updates the test, and put the same change in contrib's Renovate PR.
+  breaks a contrib test or contrib's lint (for example by deprecating an identifier contrib uses),
+  add a patch to [`scripts/otel-contrib-patches/`](scripts/otel-contrib-patches/README.md) that
+  updates contrib, and put the same change in contrib's Renovate PR.
 - Every release goes into the `User-Agent` (`pkg/version/version.go`), and DataSet usage is tracked by
   it.
 
