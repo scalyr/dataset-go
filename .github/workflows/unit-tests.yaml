@@ -92,14 +92,21 @@ jobs:
           fi
       # The next scheduled run reads the matrix from the name of this artifact,
       # also when this run skips, so a skipped run stays a valid baseline.
+      # Both steps are best effort (continue-on-error): a failure here must not
+      # fail the versions job, which would skip the tests. A missing artifact
+      # only makes the next night run in full. overwrite: a re-run of this job
+      # uploads the same name again, which fails without it.
       - name: Record the Go matrix
         if: github.event_name == 'schedule' && steps.changes.outputs.matrix_key != ''
+        continue-on-error: true
         env:
           MATRIX: ${{ steps.read.outputs.matrix }}
         run: echo "${MATRIX}" >"${RUNNER_TEMP}/go-matrix.json"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'schedule' && steps.changes.outputs.matrix_key != ''
+        continue-on-error: true
         with:
+          overwrite: true
           name: go-matrix-${{ steps.changes.outputs.matrix_key }}
           path: ${{ runner.temp }}/go-matrix.json
           retention-days: 14

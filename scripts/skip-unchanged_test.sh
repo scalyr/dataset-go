@@ -236,10 +236,16 @@ for pair in "unit-tests.yaml:build" "stress-tests.yaml:stress-tests"; do
   else
     fail "${file}: scheduled runs record the matrix as an artifact"
   fi
-  if grep -q 'continue-on-error: true' "${wf_file}"; then
-    pass "${file}: a failure of the decision step fails open"
+  # the decision step, the record step and the upload step are all best effort
+  if [[ $(grep -c 'continue-on-error: true' "${wf_file}") -eq 3 ]]; then
+    pass "${file}: the decision, record and upload steps fail open"
   else
-    fail "${file}: a failure of the decision step fails open"
+    fail "${file}: the decision, record and upload steps fail open"
+  fi
+  if grep -q 'overwrite: true' "${wf_file}"; then
+    pass "${file}: the matrix upload overwrites, so a re-run of the job does not fail"
+  else
+    fail "${file}: the matrix upload overwrites, so a re-run of the job does not fail"
   fi
 done
 
