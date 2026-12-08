@@ -114,8 +114,15 @@ func TrimAttrs(attrs map[string]interface{}, remaining int) map[string]interface
 		keyLens[key] = escapedLen(key)
 	}
 
-	sort.SliceStable(keys, func(i, j int) bool {
-		return lengths[keys[i]] < lengths[keys[j]]
+	// keys come from a map range, so ties on length are broken on the key:
+	// the same attributes must always be trimmed the same way (a reopened
+	// session trims its session info again and sends it under the same id)
+	sort.Slice(keys, func(i, j int) bool {
+		li, lj := lengths[keys[i]], lengths[keys[j]]
+		if li != lj {
+			return li < lj
+		}
+		return keys[i] < keys[j]
 	})
 
 	newAttrs := make(map[string]interface{})

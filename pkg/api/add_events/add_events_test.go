@@ -149,6 +149,32 @@ func TestTrimAttrsSkipsKeyLongerThanBudgetOnceEscaped(t *testing.T) {
 	assert.Equal(t, map[string]interface{}{"ok": "v"}, TrimAttrs(attrs, 200))
 }
 
+// Values of the same length are taken in key order. Map iteration order is
+// random, and sorting by length alone made the kept, cut and left-out values
+// differ between calls with the same input.
+func TestTrimAttrsBreaksLengthTiesOnKey(t *testing.T) {
+	attrs := map[string]interface{}{}
+	for _, k := range []string{"h", "c", "f", "a", "e", "b", "g", "d"} {
+		attrs[k] = "vvvvvvvvvv"
+	}
+	attrs["short"] = "s"
+	// each 10-character value costs 1+12+7 = 20 and "short" costs 5+3+7 = 15,
+	// so short, a, b and c fit (75 of 90), d is cut to the 15-7-1 = 7
+	// characters left, and e to h are left out
+	expected := map[string]interface{}{
+		"short": "s", "a": "vvvvvvvvvv", "b": "vvvvvvvvvv", "c": "vvvvvvvvvv", "d": "vvvvvvv",
+	}
+	for i := 0; i < 50; i++ {
+		require.Equal(t, expected, TrimAttrs(attrs, 90), "run %d", i)
+	}
+}
+
+// When every value fits, ties do not matter and nothing changes.
+func TestTrimAttrsTiesThatFitAreKept(t *testing.T) {
+	attrs := map[string]interface{}{"a": "vv", "b": "vv", "c": "vv"}
+	assert.Equal(t, attrs, TrimAttrs(attrs, 1000))
+}
+
 func TestTrimAttrsEmpty(t *testing.T) {
 	assert.Equal(t, map[string]interface{}{}, TrimAttrs(map[string]interface{}{}, 100))
 	assert.Equal(t, map[string]interface{}{}, TrimAttrs(nil, 100))

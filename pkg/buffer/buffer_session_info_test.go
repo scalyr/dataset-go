@@ -136,6 +136,41 @@ func TestSetSessionInfoTrimsUnusualValues(t *testing.T) {
 	}
 }
 
+// A purged and reopened session gets the same session id and trims its session
+// info again, so the trim must not depend on map iteration order: with values
+// of the same length, which ones are kept, cut and left out used to be random.
+func TestSetSessionInfoTrimIsDeterministicForEqualLengths(t *testing.T) {
+	third := strings.Repeat("x", MaxSessionInfoSize/3)
+	info := add_events.SessionInfo{
+		"d": third, "b": third, "a": third, "c": third,
+		add_events.AttrServerHost: "host",
+	}
+	// compare the length of each kept value, so a failure does not print
+	// megabytes; every value is a prefix of "x"s, so the length is the value
+	lengths := func(info add_events.SessionInfo) map[string]int {
+		out := make(map[string]int, len(info))
+		for k, v := range info {
+			out[k] = len(v.(string))
+		}
+		return out
+	}
+	expected := map[string]int{add_events.AttrServerHost: len("host"), "a": len(third), "b": len(third)}
+	for i := 0; i < 20; i++ {
+		buf, err := NewBuffer("session", "token", &info)
+		require.NoError(t, err)
+		require.True(t, buf.SessionInfoTrimmed())
+		got := lengths(*buf.SessionInfo())
+		// keys of equal length are taken in key order: a and b fit, c is
+		// cut, d is left out
+		c, ok := got["c"]
+		require.True(t, ok, "run %d: c must be the cut value, got %v", i, got)
+		require.Less(t, c, len(third))
+		delete(got, "c")
+		require.Equal(t, expected, got, "run %d", i)
+		require.LessOrEqual(t, serialisedLen(t, buf.SessionInfo()), MaxSessionInfoSize)
+	}
+}
+
 // Only strings can be cut. A larger value of another type is left out.
 func TestSetSessionInfoLeavesOutOversizedNonStringValue(t *testing.T) {
 	list := make([]string, MaxSessionInfoSize/4)
@@ -150,7 +185,7 @@ func TestSetSessionInfoLeavesOutOversizedNonStringValue(t *testing.T) {
 }
 
 // The next buffer of a session takes the session info of the previous one, so
-// the session info is trimmed once per session, not once per buffer.
+// the session info is trimmed once per session start, not once per buffer.
 func TestNewEmptyKeepsTrimmedSessionInfo(t *testing.T) {
 	info := add_events.SessionInfo{"v": strings.Repeat("x", LimitBufferSize)}
 	buf, err := NewBuffer("session", "token", &info)

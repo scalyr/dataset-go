@@ -82,7 +82,7 @@ func TestInitBufferWithValidSessionInfo(t *testing.T) {
 }
 
 // The fallback buffer must still build a valid payload and reach the server.
-// The Error is logged once per session, not once per event or buffer.
+// The Error is logged once per session start, not once per event or buffer.
 func TestAddEventsWithUnserialisableGroupByValueIsSent(t *testing.T) {
 	rec := &oversizedRecorder{}
 	server := httptest.NewServer(rec.handler(t))

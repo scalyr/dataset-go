@@ -417,8 +417,9 @@ func (stats *Statistics) SessionsClosedAdd(i uint64) {
 	stats.add(stats.cSessionsClosed, i)
 }
 
-// SessionInfoTrimmedAdd counts sessions whose session info was larger than
-// buffer.MaxSessionInfoSize and was trimmed.
+// SessionInfoTrimmedAdd counts session starts whose session info was larger
+// than buffer.MaxSessionInfoSize and was trimmed. A session that is purged and
+// reopened is counted again.
 func (stats *Statistics) SessionInfoTrimmedAdd(i uint64) {
 	stats.sessionInfoTrimmed.Add(i)
 	stats.add(stats.cSessionInfoTrimmed, i)
@@ -706,9 +707,10 @@ func (stats SessionsStats) SessionsClosed() uint64 {
 	return stats.sessionsClosed
 }
 
-// SessionInfoTrimmed is the number of sessions whose session info was larger
-// than buffer.MaxSessionInfoSize and was trimmed. Their events are sent with
-// the trimmed session info.
+// SessionInfoTrimmed is the number of session starts whose session info was
+// larger than buffer.MaxSessionInfoSize and was trimmed. A session that is
+// purged and reopened is counted again. Their events are sent with the trimmed
+// session info.
 func (stats SessionsStats) SessionInfoTrimmed() uint64 {
 	return stats.sessionInfoTrimmed
 }

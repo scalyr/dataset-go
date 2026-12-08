@@ -337,8 +337,8 @@ func (client *DataSetClient) initBuffer(buff *buffer.Buffer, info *add_events.Se
 		}
 		return
 	}
-	// Happens once per session: the next buffers of the session take the
-	// trimmed copy.
+	// Happens when a session starts, and again if it is purged and reopened:
+	// the next buffers of the session take the trimmed copy.
 	if buff.SessionInfoTrimmed() {
 		client.statistics.SessionInfoTrimmedAdd(1)
 		client.Logger.Warn(
