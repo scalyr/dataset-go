@@ -34,7 +34,7 @@ linters:
           msg: do not panic in library code; return an error or drop and count the data
         - pattern: ^os\.Exit$
           msg: do not exit the process from library code; return an error
-        - pattern: ^log\.Fatal
-          msg: do not exit the process from library code; return an error
+        - pattern: ^\*?log\.(Logger\.)?(Fatal|Panic)
+          msg: do not exit or panic from library code; return an error
         - pattern: ^\*?zap\.(Sugared)?Logger\.(Fatal|Panic|DPanic)(f|w|ln)?$
           msg: Fatal, Panic and DPanic stop the collector; log with Error and return

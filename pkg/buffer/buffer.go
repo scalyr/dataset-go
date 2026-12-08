@@ -350,6 +350,7 @@ func (buffer *Buffer) trimEvent(event *add_events.Event) *add_events.Event {
 	newEvent := event.CloneWithoutAttrs()
 	eventSer, err := json.Marshal(*newEvent)
 	if err != nil {
+		// Cannot happen: AddBundle already marshalled the full event.
 		return nil
 	}
 	remaining -= len(eventSer)

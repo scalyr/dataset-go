@@ -197,7 +197,7 @@ func jsonEscapedLen(s string) int {
 	if err != nil {
 		// Encoding a string cannot fail. Fall back to the largest cost of
 		// one byte (a \u00XX escape) so that a budget based on it stays safe.
-		return 6
+		return 6 * len(s)
 	}
 	return len(ser) - 2
 }
