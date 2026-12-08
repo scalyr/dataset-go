@@ -138,6 +138,7 @@ Run `make help` for the full list. These are the targets that matter:
 | `make lint`                   | Run the pre-commit hooks: Go linters and formatters, shellcheck, actionlint, zizmor, schema checks |
 | `make test-scripts`           | Run the tests for the shell scripts in `scripts/`                           |
 | `make stress-test`            | Stress test the library through `examples/stress` (takes a few minutes)     |
+| `make fuzz FUZZ=FuzzAddBundle FUZZTIME=30s` | Fuzz one target (`make fuzz-targets` lists them) with `-race` and `FUZZ_PARALLEL=4` workers (memory grows with them); a crash is saved under `testdata/fuzz/` |
 | `make bench`                  | Run the Go benchmarks once (`BENCH=regexp`, `BENCH_COUNT=n`), under a minute |
 | `make bench-compare BASE=main`| Compare the benchmarks of `BASE` with the working tree using `benchstat`    |
 | `make build-examples`         | Check that every module in `examples/` still builds and passes its tests    |
@@ -167,6 +168,11 @@ it. The rules:
   `test/testdata/`.
 - Do not use `time.Sleep` to wait for asynchronous work if you can poll `Statistics()` or wait for a
   signal instead. Sleep-based tests are the main source of flaky tests here.
+- Fuzz targets (`FuzzAddBundle`, `FuzzAddEventsResponse`, `FuzzAddEvents`, `FuzzSessionKey`) keep their seed
+  corpus in `testdata/fuzz/<Target>/` next to the package, and `make test` runs the seeds like any test. A new
+  `Fuzz` function goes into `FUZZ_TARGETS` in the `Makefile` (`scripts/fuzz_test.sh` fails otherwise) and gets
+  seeds. When `make fuzz` finds a crash, it is a bug: fix it, and commit the file the fuzzer wrote to
+  `testdata/fuzz/<Target>/`. Build inputs of megabytes in the harness from a small seed, do not commit them.
 - Script changes need a test in `scripts/*_test.sh`. Those tests run offline with fixture trees and
   fake binaries on `PATH`. Copy the existing ones.
 
