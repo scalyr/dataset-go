@@ -52,6 +52,9 @@ const (
 )
 
 type DataSetBufferSettings struct {
+	// MaxLifetime is how long a buffer waits for more events after its first
+	// event before it is sent. It is not reset by later events. A buffer is
+	// sent later only while the previous buffer of its session is in flight.
 	MaxLifetime    time.Duration
 	PurgeOlderThan time.Duration
 	// Deprecated: MaxSize has no effect. A buffer is sent once it holds more

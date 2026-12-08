@@ -444,9 +444,17 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 			if !ok {
 				client.statistics.EventsBrokenAdd(1)
 			} else {
+				prev, prevHadEvents := buf, buf != nil && buf.HasEvents()
 				buf = process(buf, event)
+				// MaxLifetime is the age of a buffer, measured from its first
+				// event (I2.3), so restart the ticker only when this event
+				// started a buffer: it was empty, or process sent it and put
+				// the event into a new one. Restarting it on every event would
+				// never send a session whose events come more often.
+				if buf.HasEvents() && (buf != prev || !prevHadEvents) {
+					tickerLifetime.Reset(lifeTime)
+				}
 			}
-			tickerLifetime.Reset(lifeTime)
 			tickerPurge.Reset(purgeTime)
 		case <-tickerLifetime.C:
 			// While the previous buffer is in flight, keep filling this one

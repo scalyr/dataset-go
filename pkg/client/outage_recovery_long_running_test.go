@@ -157,9 +157,9 @@ func sendAll(t *testing.T, c *DataSetClient, total, batchSize int, afterBatch fu
 		if afterBatch != nil {
 			afterBatch(batch)
 		}
-		// The session sends a buffer MaxLifetime after its last event, so the
-		// pause between batches must be longer than that for sends to happen
-		// while the events are still coming.
+		// The session sends a buffer MaxLifetime after its first event. A
+		// pause longer than that sends each batch in a buffer of its own while
+		// the events are still coming, so the outage hits many sends.
 		time.Sleep(outageBatchPause)
 	}
 	return rejected
