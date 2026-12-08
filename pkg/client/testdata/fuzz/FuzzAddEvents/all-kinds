@@ -1,0 +1,6 @@
+go test fuzz v1
+string("m\xff")
+string("")
+uint8(0)
+uint8(14)
+uint8(1)

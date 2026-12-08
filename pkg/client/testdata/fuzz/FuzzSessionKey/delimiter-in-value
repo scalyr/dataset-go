@@ -1,0 +1,6 @@
+go test fuzz v1
+string("a")
+string("___DELIM___b:c")
+string("a___DELIM___b:")
+string("c")
+uint8(15)

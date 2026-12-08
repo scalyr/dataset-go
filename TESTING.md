@@ -11,6 +11,7 @@ Where the tests are, how to run them, and what CI runs. The rules for writing te
 | Long-running tests (more than a few seconds) | `*_long_running_test.go`, `//go:build long_running` | `make test` | Unit Tests |
 | Example tests | `examples/*/main_test.go`, one Go module each | `make build-examples` | Check code quality |
 | Script tests | `scripts/*_test.sh`, offline, fake binaries on `PATH` | `make test-scripts` | Check code quality |
+| Fuzz targets | `Fuzz*` functions in `pkg/*/*_test.go`, seeds in `pkg/*/testdata/fuzz/<Target>/` | seeds: `make test`; fuzzing: `make fuzz FUZZ=<Target> FUZZTIME=30s` (`make fuzz-targets` lists them) | Unit Tests (seeds only) |
 | Benchmarks | `*_bench_test.go` | `make bench`, `make bench-compare BASE=main` | Benchmarks (informational) |
 | Stress test | `examples/stress` | `make stress-test` | Stress Tests |
 | Consumer tests | contrib's `exporter/datasetexporter`, with this checkout `replace`d in | `make test-otel-contrib` (network) | OTel Contrib Tests |
@@ -18,6 +19,14 @@ Where the tests are, how to run them, and what CI runs. The rules for writing te
 
 `make check` runs lint, govulncheck, the script tests, `make test`, the example builds and tests,
 and `make test-otel-contrib`. Run it before you open a PR.
+
+## Fuzz targets
+
+Go runs the seed corpus of a fuzz target as an ordinary test, so `make test` and `make test-unit` cover the seeds.
+`make fuzz` explores new inputs for one target at a time and needs no network. The harnesses check that no input
+panics or hangs, that a payload is valid JSON within the 6 MB API limit, and that every event the client accepted is
+processed or counted as dropped. A crash is written to `testdata/fuzz/<Target>/`: fix the bug and commit that file.
+Inputs of megabytes (the escaped-key trimming bug needed about 6 MB) are built in the harness from a small seed.
 
 ## Test helpers
 

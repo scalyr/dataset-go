@@ -81,6 +81,7 @@ test-scripts: ## Test the shell scripts in scripts/
 	./scripts/go-tool_test.sh
 	./scripts/check-merge-group_test.sh
 	./scripts/bench-compare_test.sh
+	./scripts/fuzz_test.sh
 
 .PHONY: build
 build:
@@ -141,6 +142,26 @@ STRESS_EVENTS ?= 10000
 stress-test: ## Stress test: every bucket used once, then max congestion
 	./scripts/run-stress-test.sh $(STRESS_EVENTS) $(STRESS_EVENTS)
 	./scripts/run-stress-test.sh $(STRESS_EVENTS) -1
+
+# Every fuzz target, as Target=package. `go test` runs -fuzz for exactly one target
+# of one package, so `make fuzz` looks the package up here. scripts/fuzz_test.sh fails
+# when a Fuzz function in the repo is missing from this list.
+FUZZ_TARGETS = FuzzAddBundle=./pkg/buffer FuzzAddEventsResponse=./pkg/client FuzzAddEvents=./pkg/client FuzzSessionKey=./pkg/client
+FUZZ ?=
+FUZZTIME ?= 30s
+FUZZ_PKG = $(patsubst $(FUZZ)=%,%,$(filter $(FUZZ)=%,$(FUZZ_TARGETS)))
+
+.PHONY: fuzz
+fuzz: ## Fuzz one target: make fuzz FUZZ=FuzzAddBundle FUZZTIME=30s (see fuzz-targets)
+	@if [ -z '$(FUZZ_PKG)' ]; then \
+		echo "make fuzz: FUZZ='$(FUZZ)' is not a fuzz target, use one of: $(foreach t,$(FUZZ_TARGETS),$(firstword $(subst =, ,$(t))))" >&2; \
+		exit 2; \
+	fi
+	$(GOCMD) test '$(FUZZ_PKG)' -race -run '^$$' -fuzz '^$(FUZZ)$$' -fuzztime='$(FUZZTIME)'
+
+.PHONY: fuzz-targets
+fuzz-targets: ## List the fuzz targets as "Target package" lines (for CI)
+	@$(foreach t,$(FUZZ_TARGETS),echo '$(subst =, ,$(t))';)
 
 # BENCH is the -bench regexp. BENCH_COUNT is -count: 1 here for a quick look;
 # bench-compare defaults to 6, the fewest runs benchstat gives a p-value for.
