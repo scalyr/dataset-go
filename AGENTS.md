@@ -173,6 +173,13 @@ it. The rules:
   `Fuzz` function goes into `FUZZ_TARGETS` in the `Makefile` (`scripts/fuzz_test.sh` fails otherwise) and gets
   seeds. When `make fuzz` finds a crash, it is a bug: fix it, and commit the file the fuzzer wrote to
   `testdata/fuzz/<Target>/`. Build inputs of megabytes in the harness from a small seed, do not commit them.
+- Tests must not leak goroutines: `pkg/client`, `pkg/session_manager`, `pkg/statistics` and
+  `internal/dummyserver` call `testleak.VerifyTestMain` (`internal/testleak`, built on `go.uber.org/goleak`)
+  from a `TestMain`, and fail with the stack of every goroutine still running after the last test. Fix the
+  test (shut the client or manager down, see `shutdownAtEnd` and `shutdownOnCleanup`) or the library. Pass
+  `goleak.IgnoreTopFunction(...)` to `testleak.VerifyTestMain` only for a goroutine of a third-party
+  package that cannot be stopped, with a comment giving the reason. A new package that starts goroutines
+  gets a `TestMain` too.
 - Script changes need a test in `scripts/*_test.sh`. Those tests run offline with fixture trees and
   fake binaries on `PATH`. Copy the existing ones.
 

@@ -39,6 +39,11 @@ Inputs of megabytes (the escaped-key trimming bug needed about 6 MB) are built i
 
 ## Pitfalls
 
+- **Goroutine leaks fail the package.** `go.uber.org/goleak` runs after the last test of `pkg/client`,
+  `pkg/session_manager`, `pkg/statistics` and `internal/dummyserver` (`TestMain` in `main_test.go`, shared code in
+  `internal/testleak`). The report names the leaked goroutine but not the test that started it: find the
+  test with `go test -c` and run the tests one by one (`-test.run '^TestName$'`). Packages without goroutines
+  (`pkg/buffer`, ...) have no `TestMain`.
 - **Unset the DataSet variables before `make check`.** `scripts/run-example-client_test.sh` reads
   `SCALYR_SERVER` and the token variables from your environment. With them set, three of its cases
   fail and print the token:
