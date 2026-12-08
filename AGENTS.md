@@ -173,6 +173,12 @@ it. The rules:
   `Fuzz` function goes into `FUZZ_TARGETS` in the `Makefile` (`scripts/fuzz_test.sh` fails otherwise) and gets
   seeds. When `make fuzz` finds a crash, it is a bug: fix it, and commit the file the fuzzer wrote to
   `testdata/fuzz/<Target>/`. Build inputs of megabytes in the harness from a small seed, do not commit them.
+  The `Fuzz` workflow runs every listed target nightly (02:00 UTC, 10 minutes each, scheduled and manual only, so it
+  never gates a PR; skipped when nothing under `pkg/`, `internal/`, `go.mod`, `go.sum`, the `Makefile` or the fuzz setup
+  changed since the last successful scheduled run). Start it (a manual run always fuzzes) with `gh workflow run fuzz.yaml -f fuzztime=2m`. A failed (red) run is the only signal, nothing notifies anyone. Its job summary
+  shows the crashing inputs and the reproduce command, and the artifact `fuzz-crashers-<Target>` holds the files:
+  `gh run download <run-id> -n fuzz-crashers-<Target>` from the repo root puts them in `pkg/*/testdata/fuzz/<Target>/`,
+  then fix the bug and commit them (see TESTING.md -> Fuzz targets).
 - Script changes need a test in `scripts/*_test.sh`. Those tests run offline with fixture trees and
   fake binaries on `PATH`. Copy the existing ones.
 
