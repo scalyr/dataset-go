@@ -89,7 +89,9 @@ huge attribute and trimming an event with 1500 attributes. The `AddEvents` cases
 
 An op ends when the server has received every buffer the op filled, and leaves no partial buffer
 behind, so the numbers do not depend on `b.N`. After the loop the benchmark fails if any event was
-lost, dropped or broken, or the server did not get one request per session per op. `cpu-ns/op`
+lost, dropped or broken, or the server did not get one request per session per op (for
+`lifetime` and `delay`: one request per buffer, as a busy CPU can make a tick cut a session's
+events into two buffers). `cpu-ns/op`
 is the process CPU time (user plus system) per op, and is not reported on Windows. The
 16-session, `retry` and `delay` cases run only once or twice per `-count`, so they are the noisiest. Most inputs come
 from `internal/eventgen` (`eventgen.Small`, `eventgen.Typical`), so the packages measure the same
