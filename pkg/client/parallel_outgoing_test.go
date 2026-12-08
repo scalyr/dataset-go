@@ -155,7 +155,7 @@ func requestSession(r *http.Request) string {
 }
 
 // parallelClient creates a client whose sessions are the values of the "s"
-// attribute, and whose buffers are sent 20 ms after their last event.
+// attribute, and whose buffers are sent 20 ms after their first event.
 func parallelClient(t *testing.T, url string, parallel int, opts ...buffer_config.DataSetBufferSettingsOption) *DataSetClient {
 	t.Helper()
 	settings := newBufferSettings(append([]buffer_config.DataSetBufferSettingsOption{

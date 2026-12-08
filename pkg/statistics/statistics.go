@@ -54,10 +54,14 @@ type Statistics struct {
 	sessionsClosed     atomic.Uint64
 	sessionInfoTrimmed atomic.Uint64
 
-	config     *meter_config.MeterConfig
-	meter      *metric.Meter
-	logger     *zap.Logger
-	attributes []attribute.KeyValue
+	config *meter_config.MeterConfig
+	meter  *metric.Meter
+	logger *zap.Logger
+	// addOpts and recordOpts carry the attributes of every metric. They are
+	// built once: metric.WithAttributes copies and sorts the attributes into a
+	// new set, which costs 4 allocations on every update.
+	addOpts    []metric.AddOption
+	recordOpts []metric.RecordOption
 
 	cAddEventsEntered metric.Int64UpDownCounter
 	cAddEventsExited  metric.Int64UpDownCounter
@@ -110,10 +114,9 @@ func NewStatistics(config *meter_config.MeterConfig, logger *zap.Logger) (*Stati
 		sessionsOpened: atomic.Uint64{},
 		sessionsClosed: atomic.Uint64{},
 
-		config:     config,
-		meter:      nil,
-		logger:     logger,
-		attributes: []attribute.KeyValue{},
+		config: config,
+		meter:  nil,
+		logger: logger,
 	}
 
 	err := statistics.initMetrics()
@@ -146,11 +149,12 @@ func (stats *Statistics) initMetrics() error {
 	stats.logger.Info("OTel metrics WILL be collected")
 
 	// set attributes so that we can track multiple instances
-	stats.attributes = []attribute.KeyValue{
-		{Key: "entity", Value: attribute.StringValue(stats.config.Entity())},
-		{Key: "name", Value: attribute.StringValue(stats.config.Name())},
-	}
-	metric.WithAttributes(stats.attributes...)
+	attrs := metric.WithAttributeSet(attribute.NewSet(
+		attribute.String("entity", stats.config.Entity()),
+		attribute.String("name", stats.config.Name()),
+	))
+	stats.addOpts = []metric.AddOption{attrs}
+	stats.recordOpts = []metric.RecordOption{attrs}
 
 	err := error(nil)
 	stats.cAddEventsEntered, err = (*meter).Int64UpDownCounter(key("add_events_entered"))
@@ -430,7 +434,7 @@ func (stats *Statistics) PayloadSizeRecord(payloadSizeInBytes int64) {
 		stats.hPayloadSize.Record(
 			context.Background(),
 			payloadSizeInBytes,
-			metric.WithAttributes(stats.attributes...),
+			stats.recordOpts...,
 		)
 	}
 }
@@ -440,7 +444,7 @@ func (stats *Statistics) ResponseTimeRecord(duration time.Duration) {
 		stats.hResponseTime.Record(
 			context.Background(),
 			duration.Milliseconds(),
-			metric.WithAttributes(stats.attributes...),
+			stats.recordOpts...,
 		)
 	}
 }
@@ -450,7 +454,7 @@ func (stats *Statistics) add(counter metric.Int64UpDownCounter, i uint64) {
 		counter.Add(
 			context.Background(),
 			int64(i),
-			metric.WithAttributes(stats.attributes...),
+			stats.addOpts...,
 		)
 	}
 }
@@ -461,7 +465,7 @@ func (stats *Statistics) addSigned(counter metric.Int64UpDownCounter, i int64) {
 		counter.Add(
 			context.Background(),
 			i,
-			metric.WithAttributes(stats.attributes...),
+			stats.addOpts...,
 		)
 	}
 }
