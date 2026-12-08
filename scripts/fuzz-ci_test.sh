@@ -85,6 +85,35 @@ if command -v jq >/dev/null; then
   fi
 fi
 
+# --- the workflow step that builds the matrix ----------------------------------
+# Runs the step's own `run:` block, as the runner does (bash -eo pipefail), with a
+# fake make and checks that a failure ends the step instead of writing `matrix=`.
+
+wf="${root}/.github/workflows/fuzz.yaml"
+step=$(awk '/- id: targets/{f=1} f&&/run: \|/{r=1;next} r&&/^      #|^      - /{exit} r{sub(/^          /,"");print}' "${wf}")
+if [[ -z "${step}" ]]; then
+  fail "workflow: found the matrix step" "${wf}"
+else
+  mkdir -p "${scratch}/fakeroot/scripts" "${scratch}/fakebin"
+  cp "${script}" "${scratch}/fakeroot/scripts/fuzz-ci.sh"
+  # run_step MAKE_BODY : exit code of the step; its $GITHUB_OUTPUT is ${scratch}/ghout
+  run_step() {
+    printf '#!/usr/bin/env bash\n%s\n' "$1" >"${scratch}/fakebin/make"
+    chmod +x "${scratch}/fakebin/make"
+    : >"${scratch}/ghout"
+    (cd "${scratch}/fakeroot" && GITHUB_OUTPUT="${scratch}/ghout" PATH="${scratch}/fakebin:${PATH}" bash -eo pipefail -c "${step}" >/dev/null 2>&1)
+  }
+  if run_step "echo 'FuzzA ./pkg/a'" && [[ "$(cat "${scratch}/ghout")" == 'matrix={"include":[{"target":"FuzzA"}]}' ]]; then
+    pass "workflow step: writes the matrix"
+  else
+    fail "workflow step: writes the matrix" "$(cat "${scratch}/ghout")"
+  fi
+  if run_step "exit 3"; then fail "workflow step: a failing make fails the step"; else pass "workflow step: a failing make fails the step"; fi
+  if [[ ! -s "${scratch}/ghout" ]]; then pass "workflow step: a failing make writes no output"; else fail "workflow step: a failing make writes no output"; fi
+  if run_step "true"; then fail "workflow step: an empty target list fails the step"; else pass "workflow step: an empty target list fails the step"; fi
+  if run_step "echo 'garbage line here now'"; then fail "workflow step: an invalid target list fails the step"; else pass "workflow step: an invalid target list fails the step"; fi
+fi
+
 # --- crashers -------------------------------------------------------------
 
 repo="${scratch}/repo"

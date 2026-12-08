@@ -32,6 +32,9 @@
 # a baseline commit that is gone after a force-push or a clone without it)
 # answers changed=true, because a wasted night costs less than a missed one.
 #
+# gh and git errors stay on stderr, so the job log shows why a run fuzzed to be
+# safe (a token without `actions: read` answers 403, for example).
+#
 # Environment: EVENT_NAME (GITHUB_EVENT_NAME) and, for a scheduled run,
 # GITHUB_REPOSITORY and GH_TOKEN. A manual run always fuzzes.
 
@@ -60,7 +63,7 @@ if [[ -z "${repo}" ]]; then
 fi
 
 if ! base=$(gh api "repos/${repo}/actions/workflows/fuzz.yaml/runs?branch=main&event=schedule&status=success&per_page=1" \
-  --jq '.workflow_runs[0].head_sha // empty' 2>/dev/null); then
+  --jq '.workflow_runs[0].head_sha // empty'); then
   emit true "could not read the previous runs, fuzzing to be safe"
   exit 0
 fi
@@ -74,7 +77,7 @@ if [[ ! "${base}" =~ ^[0-9a-f]{40}$ ]] || ! git cat-file -e "${base}^{commit}" 2
   exit 0
 fi
 
-if ! diff=$(git diff --name-only "${base}" HEAD -- "${paths[@]}" 2>/dev/null); then
+if ! diff=$(git diff --name-only "${base}" HEAD -- "${paths[@]}"); then
   emit true "could not compare with ${base}, fuzzing to be safe"
   exit 0
 fi

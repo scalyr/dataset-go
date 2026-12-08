@@ -128,9 +128,11 @@ expect "baseline commit missing from the checkout: fuzz" true
 run_case schedule "not-a-sha" "${docs}"
 expect "baseline that is not a SHA: fuzz" true
 git checkout -q "${docs}"
-out=$(EVENT_NAME=schedule GITHUB_REPOSITORY=o/r FAKE_GH_FAIL=1 PATH="${scratch}/bin:${PATH}" "${script}" 2>&1)
+out=$(EVENT_NAME=schedule GITHUB_REPOSITORY=o/r FAKE_GH_FAIL=1 PATH="${scratch}/bin:${PATH}" "${script}" 2>"${scratch}/stderr")
 rc=$?
 expect "API error: fuzz" true
+# the error stays in the log (stderr), not in the $GITHUB_OUTPUT lines
+if grep -q "HTTP 502" "${scratch}/stderr"; then pass "API error: gh's message is kept on stderr"; else fail "API error: gh's message is kept on stderr" "$(cat "${scratch}/stderr")"; fi
 out=$(EVENT_NAME=schedule FAKE_GH_SHA="${docs}" PATH="${scratch}/bin:${PATH}" "${script}" 2>&1)
 rc=$?
 expect "no repository given: fuzz" true
@@ -160,8 +162,15 @@ else
   fail "output: two lines, changed= and reason=" "${out}"
 fi
 
-# conformance: the workflow filters on the script's changed output
+# conformance: only the job that reads the run history gets actions: read
 wf_file="${here}/../.github/workflows/fuzz.yaml"
+if [[ $(grep -cE '^ +actions: read$' "${wf_file}") -eq 1 ]]; then
+  pass "workflow: actions: read is granted once, to the versions job"
+else
+  fail "workflow: actions: read is granted once, to the versions job"
+fi
+
+# conformance: the workflow filters on the script's changed output
 if grep -q "needs.versions.outputs.changed == 'true'" "${wf_file}"; then
   pass "workflow: the fuzz job is gated on changed"
 else

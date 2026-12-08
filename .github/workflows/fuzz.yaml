@@ -37,6 +37,11 @@ jobs:
   versions:
     name: Resolve Go versions and fuzz targets
     runs-on: ubuntu-latest
+    # actions: read lets fuzz-changed.sh list this workflow's earlier runs. Only
+    # this job gets it; the fuzz job keeps the workflow's contents: read.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       primary: ${{ steps.read.outputs.primary }}
       matrix: ${{ steps.targets.outputs.matrix }}
@@ -50,10 +55,17 @@ jobs:
         shell: bash  # adds -o pipefail, so a script failure is not masked by tee
         run: ./scripts/go-versions.sh | tee -a "$GITHUB_OUTPUT"
       # One leg per Fuzz function, taken from the Makefile list that
-      # scripts/fuzz_test.sh keeps in step with the code.
+      # scripts/fuzz_test.sh keeps in step with the code. The matrix is
+      # assigned before it is echoed: a failure inside an echo argument is
+      # never seen by the shell, and `matrix=` would be written empty. Here a
+      # failing make or an empty or invalid list (fuzz-ci.sh matrix fails on
+      # both) ends the step, and so the run.
       - id: targets
-        shell: bash  # adds -o pipefail, so a failing make is not masked by the pipe
-        run: echo "matrix=$(make -s fuzz-targets | ./scripts/fuzz-ci.sh matrix)" | tee -a "$GITHUB_OUTPUT"
+        shell: bash  # runs with -e and -o pipefail, so a failure in the pipe below ends the step
+        run: |
+          matrix="$(make -s fuzz-targets | ./scripts/fuzz-ci.sh matrix)"
+          [[ -n "${matrix}" ]] || { echo "empty fuzz matrix" >&2; exit 1; }
+          echo "matrix=${matrix}" | tee -a "$GITHUB_OUTPUT"
       # A scheduled run fuzzes only when the code, the corpus or the fuzz setup
       # differs from the last successful scheduled run, see the script's header.
       # A manual run always fuzzes. A skipped run still ends green.
@@ -140,15 +152,3 @@ jobs:
           path: ${{ runner.temp }}/fuzz-crashers
           retention-days: 30
           if-no-files-found: ignore
-      # Same notification as the secrets scan. Scheduled runs are always on the
-      # default branch, so the check only keeps manual runs on a feature branch
-      # quiet.
-      - name: Notify Slack on Failure
-        if: ${{ failure() && github.ref_name == 'main' }}
-        uses: act10ns/slack@d96404edccc6d6467fc7f8134a420c851b1e9054 # v2.2.0
-        env:
-          SLACK_WEBHOOK_URL: ${{ secrets.SLACK_WEBHOOK_URL }}
-        with:
-          status: ${{ job.status }}
-          steps: ${{ toJson(steps) }}
-          channel: '#eng-dataset-o11y'

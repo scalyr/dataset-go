@@ -30,8 +30,8 @@ Inputs of megabytes (the escaped-key trimming bug needed about 6 MB) are built i
 
 The `Fuzz` workflow (`.github/workflows/fuzz.yaml`) explores every target of `make fuzz-targets` for 10 minutes each
 night at 02:00 UTC (only when something changed, see below), one job per target, so a new `Fuzz` function is picked up without editing the workflow. It has no
-`pull_request` or `push` trigger, so a new finding cannot fail an unrelated PR or block Dependabot. A failed run is
-reported in `#eng-dataset-o11y` (as the secrets scan is) and is visible in the Actions tab. Start one by hand with
+`pull_request` or `push` trigger, so a new finding cannot fail an unrelated PR or block Dependabot. A failed run is the signal: nothing else
+notifies anyone, so look for a red `Fuzz` run in the Actions tab. Start one by hand with
 `gh workflow run fuzz.yaml -f fuzztime=2m` (a duration like `90s`, `10m` or `1h`; a job is cut off after 60 minutes).
 
 A scheduled run is skipped, and ends green, when no file that can change a fuzz result (`pkg/`, which includes the
