@@ -69,6 +69,12 @@ job log (a build error, an out-of-memory kill or the time limit).
 
 ## Pitfalls
 
+- **Goroutine leaks fail the package.** `go.uber.org/goleak` runs after the last test of `pkg/client`,
+  `pkg/session_manager`, `pkg/statistics`, `pkg/api/request` and `internal/dummyserver` (`TestMain` in `main_test.go`, shared code in
+  `internal/testleak`). The report names the leaked goroutine but not the test that started it: find the
+  test with `go test -c` and run the tests one by one (`-test.run '^TestName$'`). A package whose tests start no goroutines
+  (`pkg/buffer`, `pkg/api/add_events`, `pkg/config`, ...) has no `TestMain`; add one when a test starts a
+  goroutine or an `httptest` server.
 - **Unset the DataSet variables before `make check`.** `scripts/run-example-client_test.sh` reads
   `SCALYR_SERVER` and the token variables from your environment. With them set, three of its cases
   fail and print the token:

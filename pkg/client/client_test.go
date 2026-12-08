@@ -178,6 +178,7 @@ func TestAddEventsEndpointUrlWithoutTrailingSlash(t *testing.T) {
 	assert.Nil(t, err)
 	sc, err := NewClient(cfg, nil, zap.Must(zap.NewDevelopment()), nil, nil)
 	require.Nil(t, err)
+	shutdownAtEnd(t, sc)
 	assert.Equal(t, sc.addEventsEndpointUrl, "https://app.scalyr.com/api/addEvents")
 }
 
@@ -187,6 +188,7 @@ func TestAddEventsEndpointUrlWithTrailingSlash(t *testing.T) {
 	assert.Nil(t, err)
 	sc2, err := NewClient(cfg2, nil, zap.Must(zap.NewDevelopment()), nil, nil)
 	require.Nil(t, err)
+	shutdownAtEnd(t, sc2)
 	assert.Equal(t, sc2.addEventsEndpointUrl, "https://app.scalyr.com/api/addEvents")
 }
 
@@ -199,6 +201,7 @@ func TestUserAgent(t *testing.T) {
 	client, err := NewClient(cfg, nil, zap.Must(zap.NewDevelopment()), &libraryConsumerUserAgentSuffix, nil)
 	clientId := client.Id.String()
 	require.Nil(t, err)
+	shutdownAtEnd(t, client)
 	assert.Equal(t, client.userAgent, "dataset-go;"+version.Version+";"+version.ReleasedDate+";"+clientId+";"+runtime.GOOS+";"+runtime.GOARCH+";"+numCpu+";"+libraryConsumerUserAgentSuffix)
 }
 
@@ -210,5 +213,6 @@ func TestUserAgentWithoutCollectorAttrs(t *testing.T) {
 	client, err := NewClient(cfg, nil, zap.Must(zap.NewDevelopment()), nil, nil)
 	clientId := client.Id.String()
 	require.Nil(t, err)
+	shutdownAtEnd(t, client)
 	assert.Equal(t, client.userAgent, "dataset-go;"+version.Version+";"+version.ReleasedDate+";"+clientId+";"+runtime.GOOS+";"+runtime.GOARCH+";"+numCpu)
 }

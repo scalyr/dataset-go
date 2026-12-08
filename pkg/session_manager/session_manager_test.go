@@ -29,6 +29,16 @@ import (
 	"go.uber.org/zap"
 )
 
+// stopOnCleanup stops the manager and waits for its sessions when the test
+// ends, so no goroutine outlives the test.
+func stopOnCleanup(t *testing.T, manager *SessionManager) {
+	t.Helper()
+	t.Cleanup(func() {
+		manager.Close()
+		manager.Wait()
+	})
+}
+
 func TestBasicFlow(t *testing.T) {
 	// GIVEN
 	seenKeys := make(map[string]int64)
@@ -48,6 +58,7 @@ func TestBasicFlow(t *testing.T) {
 	}
 	logger := zap.NewNop()
 	manager := New(logger, callback)
+	stopOnCleanup(t, manager)
 
 	// WHEN
 	manager.Sub("aaa")
@@ -76,6 +87,7 @@ func TestPubAfterUnsubReopensSession(t *testing.T) {
 		}
 	}
 	manager := New(zap.NewNop(), callback)
+	stopOnCleanup(t, manager)
 
 	manager.Sub("aaa")
 	manager.Unsub("aaa")
@@ -113,6 +125,7 @@ func TestMaxSessionsRejectsNewSessionsOnly(t *testing.T) {
 		defer mu.Unlock()
 		rejected = append(rejected, fmt.Sprintf("%s-%s", key, value))
 	}))
+	stopOnCleanup(t, manager)
 
 	manager.Sub("aaa")
 	manager.Pub("aaa", "val-1")
@@ -148,6 +161,7 @@ func TestMaxSessionsZeroMeansNoLimit(t *testing.T) {
 	manager := New(zap.NewNop(), callback, WithMaxSessions(0, func(string, interface{}) {
 		t.Error("nothing may be rejected without a limit")
 	}))
+	stopOnCleanup(t, manager)
 	for _, key := range []string{"a", "b", "c"} {
 		manager.Pub(key, "v")
 	}

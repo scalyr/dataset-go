@@ -43,6 +43,7 @@ func TestGetRetryAfterIsClamped(t *testing.T) {
 	), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, zap.NewNop(), nil, nil)
 	require.NoError(t, err)
+	shutdownAtEnd(t, client)
 
 	cases := []struct {
 		name      string
@@ -92,6 +93,7 @@ func TestGetRetryAfterFractionalMaxElapsedTime(t *testing.T) {
 	), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, zap.NewNop(), nil, nil)
 	require.NoError(t, err)
+	shutdownAtEnd(t, client)
 
 	cases := []struct {
 		name   string
@@ -162,6 +164,7 @@ func TestGetRetryAfterWithoutResponse(t *testing.T) {
 	cfg := newDataSetConfig("https://example.com", *newBufferSettings(), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, zap.NewNop(), nil, nil)
 	require.NoError(t, err)
+	shutdownAtEnd(t, client)
 
 	before := time.Now()
 	got, specified := client.getRetryAfter(nil, 2*time.Second)

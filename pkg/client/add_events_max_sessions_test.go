@@ -90,6 +90,7 @@ func TestAddEventsDefaultMaxSessions(t *testing.T) {
 	cfg.BufferSettings.MaxSessions = 0
 	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
 	require.NoError(t, err)
+	shutdownAtEnd(t, client)
 	assert.Equal(t, buffer_config.DefaultMaxSessions, client.Config.BufferSettings.EffectiveMaxSessions())
 }
 
@@ -155,6 +156,7 @@ func TestSessionClockIsMonotonicSinceCreation(t *testing.T) {
 	cfg := newDataSetConfig("https://example.com", *newBufferSettings(), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
 	require.NoError(t, err)
+	shutdownAtEnd(t, client)
 	first := client.sessionClock()
 	second := client.sessionClock()
 	assert.GreaterOrEqual(t, first, time.Duration(0))
