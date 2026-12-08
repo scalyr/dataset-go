@@ -34,6 +34,25 @@ import (
 	"go.uber.org/zap"
 )
 
+// shutdownOnCleanup shuts the client down when the test ends and checks that
+// its goroutines are gone. baseline is runtime.NumGoroutine() from before
+// NewClient. These tests use t.Setenv, so no parallel test runs alongside
+// them, and goroutines left over from earlier tests can only exit, which <=
+// allows. The count is polled on the test goroutine: assert.Eventually runs
+// its condition in a goroutine of its own, which would be counted too.
+func shutdownOnCleanup(t *testing.T, client *DataSetClient, baseline int) {
+	t.Helper()
+	t.Cleanup(func() {
+		assert.NoError(t, client.Shutdown())
+		deadline := time.Now().Add(5 * time.Second)
+		for runtime.NumGoroutine() > baseline && time.Now().Before(deadline) {
+			runtime.Gosched()
+			time.Sleep(10 * time.Millisecond)
+		}
+		assert.LessOrEqual(t, runtime.NumGoroutine(), baseline, "client goroutines still running after Shutdown")
+	})
+}
+
 func TestNewClient(t *testing.T) {
 	t.Setenv("SCALYR_SERVER", "https://test")
 	t.Setenv("SCALYR_WRITELOG_TOKEN", "writelog")
@@ -42,8 +61,10 @@ func TestNewClient(t *testing.T) {
 	t.Setenv("SCALYR_READCONFIG_TOKEN", "readconfig")
 	cfg, err := config.New(config.FromEnv())
 	assert.Nil(t, err)
+	baseline := runtime.NumGoroutine()
 	sc4, err := NewClient(cfg, nil, zap.Must(zap.NewDevelopment()), nil, nil)
 	require.Nil(t, err)
+	shutdownOnCleanup(t, sc4, baseline)
 	assert.Equal(t, sc4.Config.Tokens.ReadLog, "readlog")
 	assert.Equal(t, sc4.Config.Tokens.WriteLog, "writelog")
 	assert.Equal(t, sc4.Config.Tokens.ReadConfig, "readconfig")
@@ -70,8 +91,10 @@ func TestNewClientKeepsSettingsAppliedBeforeFromEnv(t *testing.T) {
 		config.FromEnv(),
 	)
 	require.NoError(t, err)
+	baseline := runtime.NumGoroutine()
 	sc, err := NewClient(cfg, nil, zap.Must(zap.NewDevelopment()), nil, nil)
 	require.NoError(t, err)
+	shutdownOnCleanup(t, sc, baseline)
 	assert.Equal(t, "https://test", sc.Config.Endpoint)
 	assert.Equal(t, "writelog", sc.Config.Tokens.WriteLog)
 	assert.Equal(t, 2*time.Second, sc.Config.BufferSettings.MaxLifetime)
