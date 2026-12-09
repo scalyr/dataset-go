@@ -76,13 +76,22 @@ func testBuffer() *buffer.Buffer {
 }
 
 func TestSleepReturnsAtOnceForPastDeadline(t *testing.T) {
-	client := newSleepClient(t, "http://127.0.0.1:1", &logRecorder{})
+	rec := &logRecorder{}
+	client := newSleepClient(t, "http://127.0.0.1:1", rec)
 	defer func() { _ = client.Shutdown() }()
 	for _, d := range []time.Duration{0, -time.Second, -time.Hour} {
-		start := time.Now()
 		assert.True(t, client.sleep(time.Now().Add(d), testBuffer()))
-		assert.Less(t, time.Since(start), time.Second)
 	}
+	// The computed wait is exactly zero. A wall-clock bound cannot tell a
+	// 0-1 s rounding error from a slow machine.
+	waits := 0
+	for _, e := range rec.entries(t) {
+		if e["msg"] == "RetryAfter is in the future, waiting..." {
+			waits++
+			assert.Equal(t, float64(0), e["sleepFor"])
+		}
+	}
+	assert.Equal(t, 3, waits)
 }
 
 func TestSleepWaitsUntilDeadline(t *testing.T) {
