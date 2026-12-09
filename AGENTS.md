@@ -226,5 +226,4 @@ it. The rules:
 
 Delete an entry when its ticket is done.
 
-- DPDV-20231: on `windows-latest` the stress steps run under `pwsh`, which does not execute the `.sh`
-  script. The step passes with no output, so a green Windows stress job proves nothing.
+None at the moment.

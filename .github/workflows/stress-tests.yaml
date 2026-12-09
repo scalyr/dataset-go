@@ -131,12 +131,25 @@ jobs:
           go-version: ${{ matrix.go }}
           cache: true
       - name: Run Stress Test - Each bucket used once
+        shell: bash
         run: |
           ./scripts/run-stress-test.sh 10000 10000
       - name: Run Stress Test - Max congestion
+        shell: bash
         run: |
           ./scripts/run-stress-test.sh 10000 -1
+      # A run that executed nothing (the pwsh default on Windows once did) must
+      # not pass: both scenarios have to have logged their final statistics.
+      - name: Check the stress run left its logs
+        shell: bash
+        working-directory: examples/stress
+        run: |
+          for f in out-10000-10000.log out-10000--1.log; do
+            grep -q 'Transfer Stats:.*\"successRate\": 1[,}]' "${f}" || { echo "::error::no successful Transfer Stats in ${f}"; exit 1; }
+          done
+          compgen -G 'log-*.log' >/dev/null || { echo "::error::no log-*.log written"; exit 1; }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
         with:
           name: logs-${{ matrix.os }}-${{ matrix.go }}
           path: examples/stress/*.log

@@ -25,11 +25,13 @@ fail() {
   if [[ -n "${2:-}" ]]; then echo "       $2" >&2; fi
 }
 
-# Fake `go`: `go build -race -o stress` writes a stub that records its args.
+# Fake `go`: `go build -race -o NAME` writes a stub that records its args, and
+# `go env GOEXE` prints STUB_GOEXE (like `.exe` on Windows, empty elsewhere).
 # With STUB_BUILD_FAIL set, the build fails and writes nothing.
 mkdir -p "${work}/bin"
 cat >"${work}/bin/go" <<'EOF'
 #!/usr/bin/env bash
+if [[ "$1" == env && "$2" == GOEXE ]]; then echo "${STUB_GOEXE:-}"; exit 0; fi
 [[ "$1" == build ]] || { echo "fake go: unexpected: $*" >&2; exit 2; }
 [[ -z "${STUB_BUILD_FAIL:-}" ]] || { echo "fake go: build failed" >&2; exit 1; }
 out=""
@@ -141,6 +143,27 @@ else
   fail "rejects a third argument" "rc=${rc} out=${out}"
 fi
 
+# --- edge: on Windows the binary is stress.exe; it is built and run under that name ---
+t=$(new_tree windows-exe)
+STUB_GOEXE=.exe run "${t}" 5 6
+if [[ ${rc} -eq 0 && -x "${t}/examples/stress/stress.exe" && ! -e "${t}/examples/stress/stress" ]] \
+  && args_are "${t}" "--events=5 --buckets=6 --sleep=10ms"; then
+  pass "builds and runs stress.exe when GOEXE is .exe"
+else
+  fail "builds and runs stress.exe when GOEXE is .exe" "rc=${rc} out=${out}"
+fi
+
+# --- seam: a stale binary from an earlier run is replaced, not run ---
+t=$(new_tree stale)
+printf '#!/usr/bin/env bash\necho stale\nexit 9\n' >"${t}/examples/stress/stress"
+chmod +x "${t}/examples/stress/stress"
+run "${t}" 5 6
+if [[ ${rc} -eq 0 && "${out}" != *stale* ]]; then
+  pass "a stale binary is removed before the build"
+else
+  fail "a stale binary is removed before the build" "rc=${rc} out=${out}"
+fi
+
 # --- seam: the log lands where CI's upload-artifact glob (examples/stress/*.log) looks ---
 t=$(new_tree log)
 run "${t}" 7 8
@@ -150,10 +173,19 @@ else
   fail "output is logged to examples/stress/out-7-8.log" "rc=${rc} out=${out}"
 fi
 
+# --- conformance: every stress step in CI runs under bash, not the Windows default pwsh ---
+repo="$(cd "$(dirname "$0")/.." && pwd)"
+steps_without_bash=$(awk '/^ *- name: Run Stress Test/{n=$0; sh=0; next}
+  n && /shell: bash/{sh=1} n && /run: \|/{ if(!sh) print n; n=""}' "${repo}/.github/workflows/stress-tests.yaml")
+if [[ -z "${steps_without_bash}" ]] && grep -q 'name: Run Stress Test' "${repo}/.github/workflows/stress-tests.yaml"; then
+  pass "every stress step in stress-tests.yaml sets shell: bash"
+else
+  fail "every stress step in stress-tests.yaml sets shell: bash" "${steps_without_bash}"
+fi
+
 # --- conformance: every invocation in CI and the Makefile passes validation ---
 # Runs each real invocation against the fixture, so a caller and the script's
 # argument rules cannot drift apart unnoticed.
-repo="$(cd "$(dirname "$0")/.." && pwd)"
 invocations=$(
   {
     grep -hoE 'run-stress-test\.sh( +[^ ]+){0,2}$' "${repo}/.github/workflows/stress-tests.yaml"
