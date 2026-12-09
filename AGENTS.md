@@ -179,6 +179,12 @@ it. The rules:
   shows the crashing inputs and the reproduce command, and the artifact `fuzz-crashers-<Target>` holds the files:
   `gh run download <run-id> -n fuzz-crashers-<Target>` from the repo root puts them in `pkg/*/testdata/fuzz/<Target>/`,
   then fix the bug and commit them (see TESTING.md -> Fuzz targets).
+- The nightly `Unit Tests` and `Stress Tests` runs (06:00 UTC) skip their matrix jobs, and still end green, when
+  nothing they exercise changed since the last successful scheduled run and the Go version matrix is the one that run
+  recorded (`scripts/skip-unchanged.sh`, TESTING.md -> Fuzz targets). A new Go release still triggers a nightly run;
+  PR, merge queue, `main` push and manual runs always run in full. Force one with
+  `gh workflow run unit-tests.yaml` or `gh workflow run stress-tests.yaml`. A job that must run when a new path
+  changes needs that path in the workflow's list of relevant paths.
 - Tests must not leak goroutines: `pkg/client`, `pkg/session_manager`, `pkg/statistics`,
   `pkg/api/request` and `internal/dummyserver` call `testleak.VerifyTestMain` (`internal/testleak`, built on `go.uber.org/goleak`)
   from a `TestMain`, and fail with the stack of every goroutine still running after the last test. Fix the
