@@ -25,7 +25,7 @@ usage() {
 
 cd "$(dirname "$0")/../examples/stress"
 
-# Windows appends .exe to a binary whatever -o says (GOEXE is empty elsewhere).
+# Give the binary its native name (stress.exe on Windows; GOEXE is empty elsewhere).
 exe="stress$(go env GOEXE)"
 rm -fv "${exe}"
 go build -race -o "${exe}"

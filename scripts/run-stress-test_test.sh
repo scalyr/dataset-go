@@ -153,15 +153,15 @@ else
   fail "builds and runs stress.exe when GOEXE is .exe" "rc=${rc} out=${out}"
 fi
 
-# --- seam: a stale binary from an earlier run is replaced, not run ---
+# --- sad: when the build fails, a stale binary from an earlier run is never run ---
 t=$(new_tree stale)
-printf '#!/usr/bin/env bash\necho stale\nexit 9\n' >"${t}/examples/stress/stress"
+printf '#!/usr/bin/env bash\necho stale\nexit 0\n' >"${t}/examples/stress/stress"
 chmod +x "${t}/examples/stress/stress"
-run "${t}" 5 6
-if [[ ${rc} -eq 0 && "${out}" != *stale* ]]; then
-  pass "a stale binary is removed before the build"
+STUB_BUILD_FAIL=1 run "${t}" 5 6
+if [[ ${rc} -ne 0 && "${out}" != *stale* ]]; then
+  pass "a failing build does not run a stale binary"
 else
-  fail "a stale binary is removed before the build" "rc=${rc} out=${out}"
+  fail "a failing build does not run a stale binary" "rc=${rc} out=${out}"
 fi
 
 # --- seam: the log lands where CI's upload-artifact glob (examples/stress/*.log) looks ---
@@ -173,14 +173,17 @@ else
   fail "output is logged to examples/stress/out-7-8.log" "rc=${rc} out=${out}"
 fi
 
-# --- conformance: every stress step in CI runs under bash, not the Windows default pwsh ---
+# --- conformance: every run step of the stress job gets bash, not the Windows default pwsh ---
+# The job sets defaults.run.shell: bash once, so a new run step cannot fall back to pwsh;
+# no step may override it with another shell.
 repo="$(cd "$(dirname "$0")/.." && pwd)"
-steps_without_bash=$(awk '/^ *- name: Run Stress Test/{n=$0; sh=0; next}
-  n && /shell: bash/{sh=1} n && /run: \|/{ if(!sh) print n; n=""}' "${repo}/.github/workflows/stress-tests.yaml")
-if [[ -z "${steps_without_bash}" ]] && grep -q 'name: Run Stress Test' "${repo}/.github/workflows/stress-tests.yaml"; then
-  pass "every stress step in stress-tests.yaml sets shell: bash"
+wf="${repo}/.github/workflows/stress-tests.yaml"
+job=$(awk '/^  stress-tests:/{j=1;next} j && /^  [a-z_-]+:/{exit} j' "${wf}")
+if [[ -n "${job}" ]] && grep -A2 -E '^    defaults:' <<<"${job}" | grep -q 'shell: bash$' \
+  && ! grep -E '^ +shell:' <<<"${job}" | grep -qv 'shell: bash$'; then
+  pass "the stress job defaults run steps to bash and no step overrides it"
 else
-  fail "every stress step in stress-tests.yaml sets shell: bash" "${steps_without_bash}"
+  fail "the stress job defaults run steps to bash and no step overrides it"
 fi
 
 # --- conformance: every invocation in CI and the Makefile passes validation ---
