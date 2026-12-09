@@ -853,11 +853,21 @@ func (client *DataSetClient) getRetryAfter(response *http.Response, def time.Dur
 	return time.Now().Add(def), false
 }
 
+// sleepDuration is how long to wait at now for retryAfter, never negative.
+func sleepDuration(retryAfter, now time.Time) time.Duration {
+	// An integer Retry-After is already turned into now+N seconds, so the
+	// deadline needs no rounding: rounding now down would lengthen every
+	// wait by the part of the second that has already passed.
+	if d := retryAfter.Sub(now); d > 0 {
+		return d
+	}
+	return 0
+}
+
 // sleep waits until retryAfter on the sending goroutine. It returns false,
 // at once, when Shutdown cancels sendCtx before then.
 func (client *DataSetClient) sleep(retryAfter time.Time, buffer *buffer.Buffer) bool {
-	// truncate current time to wait a little bit longer
-	sleepFor := retryAfter.Sub(time.Now().Truncate(time.Second))
+	sleepFor := sleepDuration(retryAfter, time.Now())
 	client.Logger.Info(
 		"RetryAfter is in the future, waiting...",
 		zap.Duration("sleepFor", sleepFor),
