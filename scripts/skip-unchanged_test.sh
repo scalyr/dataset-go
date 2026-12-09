@@ -196,6 +196,56 @@ run_fuzz "${fzwf}" "${fzwf}"
 expect "fuzz: unchanged again after a run: skip" false
 if [[ $(wc -l <<<"${out}" | tr -d ' ') -eq 2 ]]; then pass "fuzz: no MATRIX gives two output lines"; else fail "fuzz: no MATRIX gives two output lines" "${out}"; fi
 
+# The path lists the workflows really pass. The cases above use fixed lists; these
+# read each workflow's call, so dropping a path from a workflow fails a case.
+# required_case WORKFLOW MATRIX_OR_EMPTY SKIP_EXTRA_FILES... -- PATH|SAMPLE...
+# For every required PATH, a commit touching SAMPLE (a file under it) must make
+# the run go ahead; a commit touching only docs, other workflows and other
+# scripts (and SKIP_EXTRA_FILES) must not.
+tip=${fzwf}
+required_case() {
+  local file="$1" mx="$2" extra=() e p sample before after
+  shift 2
+  while [[ "$1" != "--" ]]; do extra+=("$1"); shift; done
+  shift
+  local saved=("${paths[@]}")
+  paths=()
+  while IFS= read -r p; do paths+=("${p}"); done < <(call_paths "${here}/../.github/workflows/${file}")
+  local artifacts=""
+  [[ -n "${mx}" ]] && artifacts="go-matrix-$(jq -r 'join("_")' <<<"${mx}")"
+  for e in "$@"; do
+    p="${e%%|*}"
+    sample="${e##*|}"
+    git checkout -q "${tip}"
+    before=${tip}
+    after=$(commit "touch ${p}" "${sample}")
+    tip=${after}
+    run_case schedule "${before} 11" "${artifacts}" "${after}" "${mx}"
+    expect "${file}: a change to ${p} (${sample}): run" true
+  done
+  git checkout -q "${tip}"
+  before=${tip}
+  after=$(commit "docs only" README.md docs/ARCHITECTURE.md AGENTS.md scripts/bench-compare.sh .github/workflows/benchmarks.yaml ${extra[@]+"${extra[@]}"})
+  tip=${after}
+  run_case schedule "${before} 11" "${artifacts}" "${after}" "${mx}"
+  expect "${file}: only docs, other workflows and other scripts${extra[0]:+ and ${extra[*]}} changed: skip" false
+  paths=("${saved[@]}")
+}
+
+required_case unit-tests.yaml "${matrix}" -- \
+  "pkg|pkg/a/zz.go" "internal|internal/zz/z.go" "examples|examples/client/zz.go" "test|test/testdata/zz.json" \
+  "tools|tools/zz.go" "go.mod|go.mod" "go.sum|go.sum" "Makefile|Makefile" \
+  "scripts/go-versions.sh|scripts/go-versions.sh" "scripts/skip-unchanged.sh|scripts/skip-unchanged.sh" \
+  ".github/workflows/unit-tests.yaml|.github/workflows/unit-tests.yaml"
+required_case stress-tests.yaml "${matrix}" -- \
+  "pkg|pkg/a/zz.go" "internal|internal/zz/z.go" "examples|examples/stress/zz.go" "go.mod|go.mod" "go.sum|go.sum" \
+  "scripts/run-stress-test.sh|scripts/run-stress-test.sh" "scripts/go-versions.sh|scripts/go-versions.sh" \
+  "scripts/skip-unchanged.sh|scripts/skip-unchanged.sh" ".github/workflows/stress-tests.yaml|.github/workflows/stress-tests.yaml"
+# fuzz: no matrix; the corpus and the fuzz scripts count, examples, test/, tools/, other scripts and workflows do not
+required_case fuzz.yaml "" examples/client/main.go test/testdata/zz.json tools/zz.go .github/workflows/unit-tests.yaml scripts/run-stress-test.sh -- \
+  "pkg|pkg/a/testdata/fuzz/FuzzX/zz" "internal|internal/zz/z.go" "go.mod|go.mod" "go.sum|go.sum" "Makefile|Makefile" \
+  "scripts/fuzz*|scripts/fuzz-zz.sh" "scripts/skip-unchanged.sh|scripts/skip-unchanged.sh" ".github/workflows/fuzz.yaml|.github/workflows/fuzz.yaml"
+
 # fail open
 run_case schedule "" "${art}" "${docs}"
 expect "no previous run: run" true "no earlier successful"
