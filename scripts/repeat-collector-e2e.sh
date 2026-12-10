@@ -21,14 +21,15 @@
 # the results.
 #
 # Usage: scripts/repeat-collector-e2e.sh REPEAT THIS_OUT [MAIN_OUT] [-- RUN_ARGS...]
-#   REPEAT   - 1 to 99
+#   REPEAT   - 1 to 20 (the workflow's timeout is sized for 20)
 #   THIS_OUT - the E2E_OUT of the build under test (its binaries in bin/)
 #   MAIN_OUT - the E2E_OUT of the main build; without bin/otelcol-e2e in it,
 #              only the build under test runs
 #   RUN_ARGS - passed on to run-collector-e2e.sh, e.g. --events 200000
 #
 # Writes THIS_OUT/results-all.jsonl and THIS_OUT/results-main.jsonl, the
-# results of every repeat. Exits non-zero only when the build under test
+# results of every repeat, each line with its "repeat" number added (the logs
+# in THIS_OUT and MAIN_OUT are the last repeat's). Exits non-zero only when the build under test
 # failed, and then at once: the job has failed, and further runs would only
 # delay the summary. When the main build fails, it prints a GitHub warning and
 # is not run again, as each failing run can wait out E2E_TIMEOUT_S.
@@ -58,7 +59,8 @@ if [[ $# -gt 0 ]]; then
   [[ "$1" == -- ]] || die "expected -- before the arguments for run-collector-e2e.sh, got '$1'"
   shift
 fi
-[[ "${repeat}" =~ ^[1-9][0-9]?$ ]] || die "REPEAT must be 1 to 99, got '${repeat}'"
+[[ "${repeat}" =~ ^([1-9]|1[0-9]|20)$ ]] || die "REPEAT must be 1 to 20, got '${repeat}'"
+command -v jq >/dev/null || die "jq is needed to number the results"
 [[ -x "${this_out}/bin/otelcol-e2e" ]] || die "${this_out}/bin/otelcol-e2e is missing; build it first"
 runner="${E2E_RUNNER:-$(cd "$(dirname "$0")" && pwd -P)/run-collector-e2e.sh}"
 
@@ -91,7 +93,10 @@ run_build() {
   echo "::endgroup::"
   local all="${this_out}/results-all.jsonl"
   [[ "${build}" == main ]] && all="${this_out}/results-main.jsonl"
-  if [[ -f "${out}/results.jsonl" ]]; then cat "${out}/results.jsonl" >>"${all}"; fi
+  if [[ -f "${out}/results.jsonl" ]]; then
+    jq -c --argjson r "${r}" '. + {repeat: $r}' "${out}/results.jsonl" >>"${all}" ||
+      echo "::warning::the ${build} results of repeat ${r} are not all JSON lines; only those before the first bad one are kept"
+  fi
   return "${rc}"
 }
 

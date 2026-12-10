@@ -51,34 +51,27 @@ compare() {
 row() { grep -F "| $1 | $2 |" <<<"${out}"; }
 
 # --- happy: medians, the change, and better or worse beyond the noise ---
-{
-  line filelog delivery pass 60000 4000 204800
-  line filelog delivery pass 61000 4010 204800
-  line filelog delivery pass 62000 4020 204800
-} >"${work}/base.jsonl"
-{
-  line filelog delivery pass 70000 5000 102400
-  line filelog delivery pass 71000 5010 102400
-  line filelog delivery pass 72000 5020 102400
-} >"${work}/new.jsonl"
+# Five runs a side: fewer never name a change (below).
+for i in 0 1 2 3 4; do line filelog delivery pass $((59000 + i * 1000)) $((3990 + i * 10)) 204800; done >"${work}/base.jsonl"
+for i in 0 1 2 3 4; do line filelog delivery pass $((69000 + i * 1000)) $((4990 + i * 10)) 102400; done >"${work}/new.jsonl"
 compare "${work}/base.jsonl" "${work}/new.jsonl" main PR
-if [[ ${rc} -eq 0 && "$(row filelog-delivery events/s)" == "| filelog-delivery | events/s | 61000 | 71000 | +16.4% better | 3.3% | 3 / 3 |" ]]; then
+if [[ ${rc} -eq 0 && "$(row filelog-delivery events/s)" == "| filelog-delivery | events/s | 61000 | 71000 | +16.4% better | 6.6% | 5 / 5 |" ]]; then
   pass "higher events/s beyond the noise is better, from the medians"
 else
   fail "higher events/s beyond the noise is better, from the medians" "rc=${rc} out=${out}"
 fi
-if [[ "$(row filelog-delivery "collector CPU s")" == "| filelog-delivery | collector CPU s | 4.01 | 5.01 | +24.9% worse | 0.5% | 3 / 3 |" ]]; then
+if [[ "$(row filelog-delivery "collector CPU s")" == "| filelog-delivery | collector CPU s | 4.01 | 5.01 | +24.9% worse | 1% | 5 / 5 |" ]]; then
   pass "more collector CPU beyond the noise is worse, in seconds"
 else
   fail "more collector CPU beyond the noise is worse, in seconds" "out=${out}"
 fi
-if [[ "$(row filelog-delivery "collector peak RSS MB")" == "| filelog-delivery | collector peak RSS MB | 200 | 100 | -50% better | 0% | 3 / 3 |" ]]; then
+if [[ "$(row filelog-delivery "collector peak RSS MB")" == "| filelog-delivery | collector peak RSS MB | 200 | 100 | -50% better | 0% | 5 / 5 |" ]]; then
   pass "less peak RSS is better, in MB"
 else
   fail "less peak RSS is better, in MB" "out=${out}"
 fi
-if [[ "$(row filelog-delivery requests)" == "| filelog-delivery | requests | 40 | 40 | 0% | 0% | 3 / 3 |" &&
-  "$(row filelog-delivery "compressed MB")" == "| filelog-delivery | compressed MB | 3 | 3 | 0% | 0% | 3 / 3 |" ]]; then
+if [[ "$(row filelog-delivery requests)" == "| filelog-delivery | requests | 40 | 40 | 0% | 0% | 5 / 5 |" &&
+  "$(row filelog-delivery "compressed MB")" == "| filelog-delivery | compressed MB | 3 | 3 | 0% | 0% | 5 / 5 |" ]]; then
   pass "an unchanged metric is 0% with no verdict"
 else
   fail "an unchanged metric is 0% with no verdict" "out=${out}"
@@ -106,6 +99,27 @@ else
   fail "the labels default to base and new" "out=${out}"
 fi
 
+# --- edge: with 2 to 4 runs a side the noise is shown, but no change is named ---
+for n in 2 3 4; do
+  for i in $(seq "${n}"); do line filelog delivery pass $((60000 + i * 10)) 4000 204800; done >"${work}/few-base.jsonl"
+  for i in $(seq "${n}"); do line filelog delivery pass $((90000 + i * 10)) 4000 204800; done >"${work}/few-new.jsonl"
+  compare "${work}/few-base.jsonl" "${work}/few-new.jsonl"
+  r=$(row filelog-delivery events/s)
+  if [[ ${rc} -eq 0 && "${r}" == "| filelog-delivery | events/s | "*" | +50% | 0% | ${n} / ${n} |" ]]; then
+    pass "${n} runs a side: a +50% change beyond the noise is not named"
+  else
+    fail "${n} runs a side: a +50% change beyond the noise is not named" "rc=${rc} row=${r}"
+  fi
+done
+# Five on one side and four on the other is still too few.
+for i in 0 1 2 3 4; do line filelog delivery pass $((60000 + i * 10)) 4000 204800; done >"${work}/five.jsonl"
+compare "${work}/five.jsonl" "${work}/few-new.jsonl"
+if [[ ${rc} -eq 0 && "$(row filelog-delivery events/s)" == *"| +50% | 0.1% | 5 / 4 |" ]]; then
+  pass "5 runs on one side and 4 on the other name no change"
+else
+  fail "5 runs on one side and 4 on the other name no change" "rc=${rc} out=${out}"
+fi
+
 # --- edge: one passing run on a side gives no noise estimate, so even a big change is not named ---
 line filelog delivery pass 60000 4000 204800 >"${work}/one-base.jsonl"
 line filelog delivery pass 90000 4000 204800 >"${work}/one-new.jsonl"
@@ -119,7 +133,7 @@ fi
 # --- edge: a metric missing on one side (no /proc) shows a dash, not a change ---
 line filelog delivery pass 60000 null null >"${work}/noproc.jsonl"
 compare "${work}/base.jsonl" "${work}/noproc.jsonl"
-if [[ ${rc} -eq 0 && "$(row filelog-delivery "collector CPU s")" == "| filelog-delivery | collector CPU s | 4.01 | – | – | – | 3 / 1 |" ]]; then
+if [[ ${rc} -eq 0 && "$(row filelog-delivery "collector CPU s")" == "| filelog-delivery | collector CPU s | 4.01 | – | – | – | 5 / 1 |" ]]; then
   pass "a metric without values on one side has a dash"
 else
   fail "a metric without values on one side has a dash" "rc=${rc} out=${out}"
@@ -152,7 +166,7 @@ fi
 line otlp delivery pass 50000 4000 204800 >"${work}/other.jsonl"
 compare "${work}/base.jsonl" "${work}/other.jsonl"
 if [[ ${rc} -eq 0 && "$(row otlp-delivery events/s)" == "| otlp-delivery | events/s | – | 50000 | – | – | 0 / 1 |" &&
-  "$(row filelog-delivery events/s)" == "| filelog-delivery | events/s | 61000 | – | – | – | 3 / 0 |" ]]; then
+  "$(row filelog-delivery events/s)" == "| filelog-delivery | events/s | 61000 | – | – | – | 5 / 0 |" ]]; then
   pass "a run on one side only has dashes for the other"
 else
   fail "a run on one side only has dashes for the other" "rc=${rc} out=${out}"
@@ -161,7 +175,7 @@ fi
 # --- edge: a change that rounds to zero is 0%, never -0% ---
 printf '{"input":"filelog","scenario":"delivery","verdict":"pass","bytes_compressed":3145000}\n' >"${work}/tiny.jsonl"
 compare "${work}/base.jsonl" "${work}/tiny.jsonl"
-if [[ ${rc} -eq 0 && "$(row filelog-delivery "compressed MB")" == "| filelog-delivery | compressed MB | 3 | 3 | 0% | – | 3 / 1 |" ]]; then
+if [[ ${rc} -eq 0 && "$(row filelog-delivery "compressed MB")" == "| filelog-delivery | compressed MB | 3 | 3 | 0% | – | 5 / 1 |" ]]; then
   pass "a change that rounds to zero is 0%"
 else
   fail "a change that rounds to zero is 0%" "rc=${rc} out=${out}"

@@ -215,15 +215,18 @@ gh workflow run collector-e2e.yaml -f dataset_go_ref=my-branch
 
 It also builds dataset-go `main` with upstream contrib `main` (with `main`'s
 own contrib patches), runs both builds in turn on the same runner (`repeat`,
-default 5, times each;
+1 to 20, default 5, times each;
 [`repeat-collector-e2e.sh`](scripts/repeat-collector-e2e.sh)), and compares
 them in the job summary: per run, the median events/s, collector CPU time,
 peak RSS, requests and compressed bytes, the change, and the spread between
 repeats. A change within that spread is noise, and the shared runner makes
-events/s the noisiest; CPU time and RSS are steadier. `-f compare=false` skips
+events/s the noisiest; CPU time and RSS are steadier. A change is named better
+or worse only with at least 5 passing runs on each side; with fewer, chance
+alone names some. Both builds get the same fake server and log generators
+(`telemetrygen` included), so only the collectors differ. `-f compare=false` skips
 the second build, and so does a run that already tests both `main`s. Only the
 build under test can fail the job; a failing `main` is only a warning, and
-loses the comparison. The summary also lists every run. The artifact has
+loses the comparison. The summary also lists every run, with its repeat. The artifact has
 `e2e-out/` (the build under test, with `results-all.jsonl` and
 `results-main.jsonl`, the results of every repeat) and `e2e-main/`, each with
 the collector and server logs of the last repeat.

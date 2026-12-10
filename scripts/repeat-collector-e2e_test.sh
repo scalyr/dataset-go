@@ -53,6 +53,7 @@ if [[ "${fail_at}" -eq "${n}" ]]; then
   exit 1
 fi
 echo "{\"build\":\"${build}\",\"n\":${n},\"verdict\":\"pass\"}" >"${E2E_OUT}/results.jsonl"
+[[ "${FAKE_GARBAGE:-0}" -ne "${n}" || "${build}" != this ]] || echo "not json" >>"${E2E_OUT}/results.jsonl"
 EOF
 chmod +x "${work}/fake-run"
 
@@ -173,7 +174,7 @@ else
   fail "results files from an earlier invocation are started afresh" "all=${all} main=${main}"
 fi
 
-# --- conformance: every results line written is the runner's JSON, unchanged ---
+# --- conformance: every results line written is the runner's JSON ---
 setup
 repeat 2 "${work}/this" "${work}/main"
 if jq -e -s 'length == 2 and all(.[]; .build == "this")' "${work}/this/results-all.jsonl" >/dev/null &&
@@ -183,15 +184,37 @@ else
   fail "the results files are JSON lines from the runner" "all=${all} main=${main}"
 fi
 
+# --- conformance: every line gets its repeat number, and the edges of REPEAT work ---
+setup
+repeat 20 "${work}/this" "${work}/main"
+if [[ ${rc} -eq 0 ]] && jq -e -s 'map(.repeat) == [range(1; 21)]' "${work}/this/results-all.jsonl" >/dev/null &&
+  jq -e -s 'map(.repeat) == [range(1; 21)] and all(.[]; .n == .repeat)' "${work}/this/results-main.jsonl" >/dev/null; then
+  pass "REPEAT=20 runs 20 repeats, each line numbered with its repeat"
+else
+  fail "REPEAT=20 runs 20 repeats, each line numbered with its repeat" "rc=${rc} out=${out}"
+fi
+
+# --- sad: results that are not JSON lines are warned about, and the job goes on ---
+setup
+FAKE_GARBAGE=2 repeat 3 "${work}/this" "${work}/main"
+if [[ ${rc} -eq 0 && "${out}" == *"::warning::the this results of repeat 2 are not all JSON lines"* ]] &&
+  jq -e -s 'map(.repeat) == [1, 2, 3]' "${work}/this/results-all.jsonl" >/dev/null; then
+  pass "a results file with a bad line keeps the lines before it, with a warning"
+else
+  fail "a results file with a bad line keeps the lines before it, with a warning" "rc=${rc} out=${out} all=${all}"
+fi
+
 # --- sad: bad arguments fail before anything runs ---
 setup
 for case in \
   "|usage:" \
   "3|usage:" \
-  "0 ${work}/this|REPEAT must be 1 to 99, got '0'" \
-  "100 ${work}/this|REPEAT must be 1 to 99, got '100'" \
-  "abc ${work}/this|REPEAT must be 1 to 99, got 'abc'" \
-  "-1 ${work}/this|REPEAT must be 1 to 99, got '-1'" \
+  "0 ${work}/this|REPEAT must be 1 to 20, got '0'" \
+  "21 ${work}/this|REPEAT must be 1 to 20, got '21'" \
+  "100 ${work}/this|REPEAT must be 1 to 20, got '100'" \
+  "07 ${work}/this|REPEAT must be 1 to 20, got '07'" \
+  "abc ${work}/this|REPEAT must be 1 to 20, got 'abc'" \
+  "-1 ${work}/this|REPEAT must be 1 to 20, got '-1'" \
   "2 ${work}/nowhere|${work}/nowhere/bin/otelcol-e2e is missing" \
   "2 ${work}/this ${work}/main --events|expected -- before the arguments"; do
   args="${case%%|*}" want="${case#*|}"

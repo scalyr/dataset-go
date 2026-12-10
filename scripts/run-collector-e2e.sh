@@ -179,6 +179,8 @@ stat() { sed -n "s/.*\"$1\":\([0-9][0-9]*\).*/\1/p" <<<"$2"; }
 now() { date +%s; }
 # now_ms : wall clock in milliseconds. Runs take seconds, so whole seconds hide
 # any change; bash < 5 (macOS) has no EPOCHREALTIME and falls back to them.
+# The run's end is when the poll loop sees the last event, so its resolution
+# is the loop's 0.2s sleep plus a curl, not a millisecond.
 now_ms() {
   if [[ -n "${EPOCHREALTIME:-}" ]]; then
     local us="${EPOCHREALTIME/[.,]/}"

@@ -23,9 +23,11 @@
 # Each file holds the results.jsonl lines of one or more repeats. The noise of
 # a metric is the larger of the two spreads, (max - min) / median, so a change
 # within it is not told apart from chance. A change beyond it is named better or
-# worse. It is a cautious test: one slow repeat widens the spread and can hide a
-# small real change. With fewer than two passing runs on a side there is no
-# spread to go by, so the noise is a dash and no change is named.
+# worse, but only with at least 5 passing runs on each side: with fewer, the
+# spread underestimates the noise, and in an A/A test (the same build on both
+# sides) a 20-row table names some change by chance in most runs at 3 runs per
+# side, and in nearly all at 2. With fewer than two runs on a side there is no
+# spread at all, and the noise is a dash.
 #
 # The collector's CPU time and peak RSS vary far less between runs than the
 # wall-clock events/s, which the shared runner's other load also moves. The
@@ -84,7 +86,7 @@ jq -n -r --slurpfile b "${base}" --slurpfile n "${new}" --arg bl "${base_label}"
       | (if $d == null then "–"
          elif ($d | r1) == 0 then "0%"
          else (if $d > 0 then "+" else "" end) + ($d | r1 | tostring) + "%"
-           + (if $noise == null or ($d | fabs) <= $noise then ""
+           + (if $noise == null or ($bv | length) < 5 or ($nv | length) < 5 or ($d | fabs) <= $noise then ""
               elif ($d > 0) == $higher then " better" else " worse" end) end) as $change
       | "| \($run) | \($label) | \(if $bm == null then null else $bm * $scale end | fmt) | \(if $nm == null then null else $nm * $scale end | fmt) | \($change) | \(if $noise == null then "–" else "\($noise | r1)%" end) | \($bc) / \($nc) |"),
     # A run that never passed has no row above, so name every failure here.

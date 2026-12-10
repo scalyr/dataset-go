@@ -52,7 +52,7 @@ on:
         type: boolean
         default: true
       repeat:
-        description: how many times each build runs the four runs, for the medians
+        description: how many times each build runs the four runs, for the medians (1 to 20; a change is named only from 5)
         type: string
         default: '5'
 
@@ -69,12 +69,12 @@ jobs:
   collector-e2e:
     name: Collector end to end
     runs-on: ubuntu-latest
-    # A collector build takes a few minutes with a warm cache, up to ~15 cold;
-    # the four runs take under a minute when they pass. E2E_TIMEOUT_S bounds a
-    # failing run (plus up to 90s of shutdown), and a build that fails a run is
-    # not run again (scripts/repeat-collector-e2e.sh), so that still leaves
-    # time for the summary.
-    timeout-minutes: 90
+    # The worst case, which this must cover so that the summary is written:
+    # two cold builds (~15 min each); each build failing all four runs once,
+    # 4 x (E2E_TIMEOUT_S 300s + up to 90s shutdown), ~26 min each, after which
+    # it is not run again (scripts/repeat-collector-e2e.sh); and up to 20
+    # passing repeats of ~1.5 min. 30 + 52 + 30 = 112 min.
+    timeout-minutes: 120
     env:
       # contrib's go.mod decides the Go version; auto downloads it if newer.
       GOTOOLCHAIN: auto
@@ -92,7 +92,7 @@ jobs:
       - name: Set paths
         run: |
           # Before the builds, which take minutes, rather than after them.
-          [[ "${REPEAT}" =~ ^[1-9][0-9]?$ ]] || { echo "::error::repeat must be 1 to 99, got '${REPEAT}'"; exit 1; }
+          [[ "${REPEAT}" =~ ^([1-9]|1[0-9]|20)$ ]] || { echo "::error::repeat must be 1 to 20, got '${REPEAT}'"; exit 1; }
           {
             echo "CONTRIB_DIR=${RUNNER_TEMP}/opentelemetry-collector-contrib"
             echo "E2E_OUT=${RUNNER_TEMP}/e2e-out"
@@ -148,7 +148,8 @@ jobs:
       # Built by main's own script, so with main's otel-contrib-patches: this
       # branch's patches adapt contrib to this branch's dataset-go, and may not
       # build against main's. Always upstream contrib main, also when this run
-      # tests a fork. The fake server and the log generator are this branch's
+      # tests a fork. The fake server and both log generators (telemetrygen
+      # included, else contrib's would differ) are the build under test's
       # for both, so only the collectors differ; so are the collector configs,
       # and a component this branch adds to the builder template and uses in
       # them makes every main run fail. Nothing to compare when both already
@@ -168,7 +169,7 @@ jobs:
           CONTRIB_DIR="${RUNNER_TEMP}/contrib-main" CONTRIB_REPO="${UPSTREAM_CONTRIB}" CONTRIB_REF=main \
             DATASET_GO_DIR="${GITHUB_WORKSPACE}/dataset-go-main" E2E_OUT="${main_out}" \
             ./dataset-go-main/scripts/run-collector-e2e.sh --build-only
-          cp "${E2E_OUT}/bin/dummy-server" "${E2E_OUT}/bin/logs-generator" "${main_out}/bin/"
+          cp "${E2E_OUT}/bin/dummy-server" "${E2E_OUT}/bin/logs-generator" "${E2E_OUT}/bin/telemetrygen" "${main_out}/bin/"
       - name: Run the end-to-end tests
         env:
           MAIN_DATASET_GO_DIR: ${{ github.workspace }}/dataset-go-main
@@ -184,9 +185,9 @@ jobs:
             echo "contrib: \`${CONTRIB_REPO:-upstream}\` \`${CONTRIB_REF:-main}\`, dataset-go: \`${DATASET_GO_REF:-${GITHUB_REF_NAME}}\`"
             echo
             if [[ -s "${results}" ]]; then
-              echo "| input | scenario | verdict | events | failed requests | seconds | events/s | MB/s | collector CPU s | reason |"
-              echo "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |"
-              jq -r '"| \(.input) | \(.scenario) | \(.verdict) | \(.events)/\(.events_expected) | \(.failures) | \(.seconds) | \(.events_per_s) | \(.mb_per_s) | \(if .collector_cpu_ms == null then "–" else .collector_cpu_ms / 1000 end) | \(.reason) |"' "${results}"
+              echo "| repeat | input | scenario | verdict | events | failed requests | seconds | events/s | MB/s | collector CPU s | reason |"
+              echo "| ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |"
+              jq -r '"| \(.repeat // "–") | \(.input) | \(.scenario) | \(.verdict) | \(.events)/\(.events_expected) | \(.failures) | \(.seconds) | \(.events_per_s) | \(.mb_per_s) | \(if .collector_cpu_ms == null then "–" else .collector_cpu_ms / 1000 end) | \(.reason) |"' "${results}"
               echo
               jq -r 'select(input_line_number == 1) | "contrib SHA `\(.contrib_sha)`, dataset-go SHA `\(.dataset_go_sha)`"' "${results}"
               main="${E2E_OUT}/results-main.jsonl"
