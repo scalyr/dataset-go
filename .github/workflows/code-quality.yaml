@@ -63,6 +63,8 @@ jobs:
         run: ./scripts/go-versions_test.sh
       - name: Test scripts/run-stress-test.sh
         run: ./scripts/run-stress-test_test.sh
+      - name: Test scripts/check-stress-logs.sh
+        run: ./scripts/check-stress-logs_test.sh
       - name: Check required-check workflows run in the merge queue
         run: ./scripts/check-merge-group_test.sh
       - name: Test scripts/bench-compare.sh
