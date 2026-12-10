@@ -89,10 +89,13 @@ fi
   line otlp delivery pass 50000 4000 204800
   line otlp delivery pass 60000 4000 204800
 } >"${work}/noisy-base.jsonl"
-line otlp delivery pass 57000 4000 204800 >"${work}/noisy-new.jsonl"
+{
+  line otlp delivery pass 56000 4000 204800
+  line otlp delivery pass 58000 4000 204800
+} >"${work}/noisy-new.jsonl"
 compare "${work}/noisy-base.jsonl" "${work}/noisy-new.jsonl"
-# base median 55000, spread 10000/55000 = 18.2%; change +3.6%
-if [[ ${rc} -eq 0 && "$(row otlp-delivery events/s)" == "| otlp-delivery | events/s | 55000 | 57000 | +3.6% | 18.2% | 2 / 1 |" ]]; then
+# base median 55000, spread 10000/55000 = 18.2% (new: 3.5%); change +3.6%
+if [[ ${rc} -eq 0 && "$(row otlp-delivery events/s)" == "| otlp-delivery | events/s | 55000 | 57000 | +3.6% | 18.2% | 2 / 2 |" ]]; then
   pass "a change within the noise has no verdict, and an even count takes the mean of the middle two"
 else
   fail "a change within the noise has no verdict, and an even count takes the mean of the middle two" "rc=${rc} out=${out}"
@@ -103,10 +106,20 @@ else
   fail "the labels default to base and new" "out=${out}"
 fi
 
+# --- edge: one passing run on a side gives no noise estimate, so even a big change is not named ---
+line filelog delivery pass 60000 4000 204800 >"${work}/one-base.jsonl"
+line filelog delivery pass 90000 4000 204800 >"${work}/one-new.jsonl"
+compare "${work}/one-base.jsonl" "${work}/one-new.jsonl"
+if [[ ${rc} -eq 0 && "$(row filelog-delivery events/s)" == "| filelog-delivery | events/s | 60000 | 90000 | +50% | – | 1 / 1 |" ]]; then
+  pass "with one run per side the noise is a dash and no change is named"
+else
+  fail "with one run per side the noise is a dash and no change is named" "rc=${rc} out=${out}"
+fi
+
 # --- edge: a metric missing on one side (no /proc) shows a dash, not a change ---
 line filelog delivery pass 60000 null null >"${work}/noproc.jsonl"
 compare "${work}/base.jsonl" "${work}/noproc.jsonl"
-if [[ ${rc} -eq 0 && "$(row filelog-delivery "collector CPU s")" == "| filelog-delivery | collector CPU s | 4.01 | – | – | 0.5% | 3 / 1 |" ]]; then
+if [[ ${rc} -eq 0 && "$(row filelog-delivery "collector CPU s")" == "| filelog-delivery | collector CPU s | 4.01 | – | – | – | 3 / 1 |" ]]; then
   pass "a metric without values on one side has a dash"
 else
   fail "a metric without values on one side has a dash" "rc=${rc} out=${out}"
@@ -129,7 +142,7 @@ fi
   line otlp outage fail 1 1 1
 } >"${work}/fail-new.jsonl"
 compare "${work}/fail-base.jsonl" "${work}/fail-new.jsonl" main PR
-if [[ ${rc} -eq 0 && "$(row filelog-delivery events/s)" == "| filelog-delivery | events/s | 60000 | 60000 | 0% | 0% | 1 / 1 |" &&
+if [[ ${rc} -eq 0 && "$(row filelog-delivery events/s)" == "| filelog-delivery | events/s | 60000 | 60000 | 0% | – | 1 / 1 |" &&
   "${out}" == *"filelog-delivery: 1 of 2 runs failed in main and are not counted."* &&
   "${out}" == *"otlp-outage: 1 of 1 runs failed in PR and are not counted."* && "${out}" != *"| otlp-outage |"* ]]; then
   pass "failed runs are left out of the medians and listed below the table"
@@ -138,11 +151,20 @@ else
 fi
 line otlp delivery pass 50000 4000 204800 >"${work}/other.jsonl"
 compare "${work}/base.jsonl" "${work}/other.jsonl"
-if [[ ${rc} -eq 0 && "$(row otlp-delivery events/s)" == "| otlp-delivery | events/s | – | 50000 | – | 0% | 0 / 1 |" &&
-  "$(row filelog-delivery events/s)" == "| filelog-delivery | events/s | 61000 | – | – | 3.3% | 3 / 0 |" ]]; then
+if [[ ${rc} -eq 0 && "$(row otlp-delivery events/s)" == "| otlp-delivery | events/s | – | 50000 | – | – | 0 / 1 |" &&
+  "$(row filelog-delivery events/s)" == "| filelog-delivery | events/s | 61000 | – | – | – | 3 / 0 |" ]]; then
   pass "a run on one side only has dashes for the other"
 else
   fail "a run on one side only has dashes for the other" "rc=${rc} out=${out}"
+fi
+
+# --- edge: a change that rounds to zero is 0%, never -0% ---
+printf '{"input":"filelog","scenario":"delivery","verdict":"pass","bytes_compressed":3145000}\n' >"${work}/tiny.jsonl"
+compare "${work}/base.jsonl" "${work}/tiny.jsonl"
+if [[ ${rc} -eq 0 && "$(row filelog-delivery "compressed MB")" == "| filelog-delivery | compressed MB | 3 | 3 | 0% | – | 3 / 1 |" ]]; then
+  pass "a change that rounds to zero is 0%"
+else
+  fail "a change that rounds to zero is 0%" "rc=${rc} out=${out}"
 fi
 
 # --- edge: a zero base median gives no percentage instead of a division by zero ---
@@ -167,8 +189,8 @@ cat >"${work}/real.jsonl" <<'EOF'
 {"input":"otlp","scenario":"outage","verdict":"pass","reason":"the server received exactly 200000 events","events_expected":200000,"events":200000,"requests":120,"failures":12,"bytes_raw":41943040,"bytes_compressed":4194304,"seconds":17.345,"events_per_s":11530,"mb_per_s":2.31,"collector_cpu_ms":9230,"collector_peak_rss_kb":183456,"contrib_repo":"https://github.com/open-telemetry/opentelemetry-collector-contrib.git","contrib_ref":"main","contrib_sha":"abc","dataset_go_sha":"def"}
 EOF
 compare "${work}/real.jsonl" "${work}/real.jsonl"
-if [[ ${rc} -eq 0 && "$(row otlp-outage "collector peak RSS MB")" == "| otlp-outage | collector peak RSS MB | 179 | 179 | 0% | 0% | 1 / 1 |" &&
-  "$(row otlp-outage "compressed MB")" == "| otlp-outage | compressed MB | 4 | 4 | 0% | 0% | 1 / 1 |" ]]; then
+if [[ ${rc} -eq 0 && "$(row otlp-outage "collector peak RSS MB")" == "| otlp-outage | collector peak RSS MB | 179 | 179 | 0% | – | 1 / 1 |" &&
+  "$(row otlp-outage "compressed MB")" == "| otlp-outage | compressed MB | 4 | 4 | 0% | – | 1 / 1 |" ]]; then
   pass "a results line as run-collector-e2e.sh writes it is compared"
 else
   fail "a results line as run-collector-e2e.sh writes it is compared" "rc=${rc} out=${out}"

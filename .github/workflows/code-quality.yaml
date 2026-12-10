@@ -98,6 +98,8 @@ jobs:
         run: ./scripts/run-collector-e2e_test.sh
       - name: Test scripts/compare-collector-e2e.sh
         run: ./scripts/compare-collector-e2e_test.sh
+      - name: Test scripts/repeat-collector-e2e.sh
+        run: ./scripts/repeat-collector-e2e_test.sh
       - name: Check for known vulnerabilities
         run: make govulncheck
       - name: Test scripts/install-dev-tools.sh and scripts/go-tool.sh

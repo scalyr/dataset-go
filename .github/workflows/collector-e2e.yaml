@@ -24,6 +24,7 @@ on:
       - scripts/run-collector-e2e.sh
       - scripts/test-otel-contrib.sh
       - scripts/compare-collector-e2e.sh
+      - scripts/repeat-collector-e2e.sh
       - examples/dummy-server/**
       - examples/logs-generator/**
       - internal/dummyserver/**
@@ -70,8 +71,9 @@ jobs:
     runs-on: ubuntu-latest
     # A collector build takes a few minutes with a warm cache, up to ~15 cold;
     # the four runs take under a minute when they pass. E2E_TIMEOUT_S bounds a
-    # failing run (plus up to 90s of shutdown), and a failing build stops all
-    # repeats after its first round, so that still leaves time for the summary.
+    # failing run (plus up to 90s of shutdown), and a build that fails a run is
+    # not run again (scripts/repeat-collector-e2e.sh), so that still leaves
+    # time for the summary.
     timeout-minutes: 90
     env:
       # contrib's go.mod decides the Go version; auto downloads it if newer.
@@ -83,11 +85,14 @@ jobs:
       # Inputs are empty on pull_request: compare, five times.
       COMPARE: ${{ github.event_name == 'pull_request' || inputs.compare }}
       REPEAT: ${{ inputs.repeat || '5' }}
+      UPSTREAM_CONTRIB: https://github.com/open-telemetry/opentelemetry-collector-contrib.git
       E2E_TIMEOUT_S: '300'
     steps:
       # Not in the job's env: the runner context is not available there.
       - name: Set paths
         run: |
+          # Before the builds, which take minutes, rather than after them.
+          [[ "${REPEAT}" =~ ^[1-9][0-9]?$ ]] || { echo "::error::repeat must be 1 to 99, got '${REPEAT}'"; exit 1; }
           {
             echo "CONTRIB_DIR=${RUNNER_TEMP}/opentelemetry-collector-contrib"
             echo "E2E_OUT=${RUNNER_TEMP}/e2e-out"
@@ -140,52 +145,33 @@ jobs:
             ${{ steps.cache-key.outputs.gocache }}
       - name: Build the collector
         run: ./scripts/run-collector-e2e.sh --build-only
-      # The same scripts, configs and patches (this branch's) for both builds,
-      # so only dataset-go and contrib differ. Nothing to compare when both
+      # Built by main's own script, so with main's otel-contrib-patches: this
+      # branch's patches adapt contrib to this branch's dataset-go, and may not
+      # build against main's. Always upstream contrib main, also when this run
+      # tests a fork. The fake server and the log generator are this branch's
+      # for both, so only the collectors differ. Nothing to compare when both
       # already are main. A broken main only loses the comparison: the next
       # step runs without it when its collector is missing.
       - name: Build the collector from dataset-go main and contrib main
         if: ${{ env.COMPARE == 'true' }}
         continue-on-error: true
         run: |
-          repo="${CONTRIB_REPO:-https://github.com/open-telemetry/opentelemetry-collector-contrib.git}"
-          contrib_main="$(git ls-remote "${repo}" refs/heads/main | cut -f1)"
+          contrib_main="$(git ls-remote "${UPSTREAM_CONTRIB}" refs/heads/main | cut -f1)"
           if [[ "$(git -C dataset-go-main rev-parse HEAD)" == "$(git -C "${DATASET_GO_DIR}" rev-parse HEAD)" &&
             "${contrib_main}" == "$(cat "${E2E_OUT}/bin/contrib.sha")" ]]; then
             echo "This run already tests dataset-go main with contrib main, nothing to compare"
             exit 0
           fi
-          CONTRIB_DIR="${RUNNER_TEMP}/contrib-main" CONTRIB_REF=main DATASET_GO_DIR="${GITHUB_WORKSPACE}/dataset-go-main" \
-            E2E_OUT="${RUNNER_TEMP}/e2e-main" ./scripts/run-collector-e2e.sh --build-only
-      # Each repeat runs both builds back to back, in alternating order, so that
-      # a slower or faster spell of the shared runner hits both alike. Only a
-      # failure of the build under test fails the job.
-      - name: Run the end-to-end tests
-        run: |
-          [[ "${REPEAT}" =~ ^[1-9][0-9]?$ ]] || { echo "::error::repeat must be 1 to 99, got '${REPEAT}'"; exit 1; }
           main_out="${RUNNER_TEMP}/e2e-main"
-          : >"${E2E_OUT}/results-all.jsonl"
-          rc=0
-          for r in $(seq "${REPEAT}"); do
-            order=(this main)
-            [[ $((r % 2)) -eq 1 ]] || order=(main this)
-            [[ -x "${main_out}/bin/otelcol-e2e" ]] || order=(this)
-            for build in "${order[@]}"; do
-              echo "::group::repeat ${r}: ${build}"
-              if [[ "${build}" == this ]]; then
-                E2E_PREBUILT="${E2E_OUT}/bin" ./scripts/run-collector-e2e.sh --events "${EVENTS:-200000}" || rc=1
-                cat "${E2E_OUT}/results.jsonl" >>"${E2E_OUT}/results-all.jsonl"
-              else
-                CONTRIB_REF=main DATASET_GO_DIR="${GITHUB_WORKSPACE}/dataset-go-main" E2E_OUT="${main_out}" \
-                  E2E_PREBUILT="${main_out}/bin" ./scripts/run-collector-e2e.sh --events "${EVENTS:-200000}" ||
-                  echo "::warning::dataset-go main with contrib main failed in repeat ${r}"
-                cat "${main_out}/results.jsonl" >>"${E2E_OUT}/results-main.jsonl"
-              fi
-              echo "::endgroup::"
-            done
-            [[ ${rc} -eq 0 ]] || break
-          done
-          exit "${rc}"
+          CONTRIB_DIR="${RUNNER_TEMP}/contrib-main" CONTRIB_REPO="${UPSTREAM_CONTRIB}" CONTRIB_REF=main \
+            DATASET_GO_DIR="${GITHUB_WORKSPACE}/dataset-go-main" E2E_OUT="${main_out}" \
+            ./dataset-go-main/scripts/run-collector-e2e.sh --build-only
+          cp "${E2E_OUT}/bin/dummy-server" "${E2E_OUT}/bin/logs-generator" "${main_out}/bin/"
+      - name: Run the end-to-end tests
+        env:
+          MAIN_DATASET_GO_DIR: ${{ github.workspace }}/dataset-go-main
+          MAIN_CONTRIB_REPO: ${{ env.UPSTREAM_CONTRIB }}
+        run: ./scripts/repeat-collector-e2e.sh "${REPEAT}" "${E2E_OUT}" "${RUNNER_TEMP}/e2e-main" -- --events "${EVENTS:-200000}"
       - name: Summary
         if: ${{ always() }}
         run: |
@@ -206,7 +192,7 @@ jobs:
                 echo
                 echo "### Performance against dataset-go main with contrib main"
                 echo
-                echo "Medians over ${REPEAT} repeats; \`scripts/compare-collector-e2e.sh\` explains how to read them."
+                echo "Medians over the passing runs of up to ${REPEAT} repeats; \`scripts/compare-collector-e2e.sh\` explains how to read them."
                 echo
                 ./scripts/compare-collector-e2e.sh "${main}" "${results}" main "this run" || echo "The comparison failed, see the job log."
                 echo

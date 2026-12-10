@@ -210,16 +210,20 @@ gh workflow run collector-e2e.yaml -f contrib_ref=53714
 gh workflow run collector-e2e.yaml -f dataset_go_ref=my-branch
 ```
 
-It also builds dataset-go `main` with contrib `main`, from the same scripts
-and configs, runs both builds in turn on the same runner (`repeat`, default 5,
-times each), and compares them in the job summary: per run, the median
-events/s, collector CPU time, peak RSS, requests and compressed bytes, the
-change, and the spread between repeats. A change within that spread is noise,
-and the shared runner makes events/s the noisiest; CPU time and RSS are
-steadier. `-f compare=false` skips the second build, and so does a run that
-already tests both `main`s. Only the build under test can fail the job. The
-summary also lists every run, and the artifact holds the collector and server
-logs and the results of both builds.
+It also builds dataset-go `main` with upstream contrib `main` (with `main`'s
+own contrib patches), runs both builds in turn on the same runner (`repeat`,
+default 5, times each;
+[`repeat-collector-e2e.sh`](scripts/repeat-collector-e2e.sh)), and compares
+them in the job summary: per run, the median events/s, collector CPU time,
+peak RSS, requests and compressed bytes, the change, and the spread between
+repeats. A change within that spread is noise, and the shared runner makes
+events/s the noisiest; CPU time and RSS are steadier. `-f compare=false` skips
+the second build, and so does a run that already tests both `main`s. Only the
+build under test can fail the job; a failing `main` is only a warning, and
+loses the comparison. The summary also lists every run. The artifact has
+`e2e-out/` (the build under test, with `results-all.jsonl` and
+`results-main.jsonl`, the results of every repeat) and `e2e-main/`, each with
+the collector and server logs of the last repeat.
 
 ### Automated updates
 

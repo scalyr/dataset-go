@@ -79,6 +79,7 @@ test-scripts: ## Test the shell scripts in scripts/
 	./scripts/test-otel-contrib_test.sh
 	./scripts/run-collector-e2e_test.sh
 	./scripts/compare-collector-e2e_test.sh
+	./scripts/repeat-collector-e2e_test.sh
 	./scripts/run-example-client_test.sh
 	./scripts/install-dev-tools_test.sh
 	./scripts/go-tool_test.sh

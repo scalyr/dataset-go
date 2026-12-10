@@ -23,12 +23,16 @@
 # Each file holds the results.jsonl lines of one or more repeats. The noise of
 # a metric is the larger of the two spreads, (max - min) / median, so a change
 # within it is not told apart from chance. A change beyond it is named better or
-# worse. With one repeat per side there is no spread, so every change counts.
+# worse. It is a cautious test: one slow repeat widens the spread and can hide a
+# small real change. With fewer than two passing runs on a side there is no
+# spread to go by, so the noise is a dash and no change is named.
 #
 # The collector's CPU time and peak RSS vary far less between runs than the
 # wall-clock events/s, which the shared runner's other load also moves. The
-# outage scenario's time is mostly the outage itself. requests and compressed MB
-# change only when the batching or the payload does.
+# outage scenario's time is mostly the outage itself. Each run's time and CPU
+# include the collector's start, the same for both, which damps the relative
+# change of a short run. requests and compressed MB change only when the
+# batching or the payload does.
 
 set -euo pipefail
 
@@ -74,13 +78,15 @@ jq -n -r --slurpfile b "${base}" --slurpfile n "${new}" --arg bl "${base_label}"
       | values($b; $run; $k) as $bv | values($n; $run; $k) as $nv
       | select(($bv | length) + ($nv | length) > 0)
       | ($bv | median) as $bm | ($nv | median) as $nm
-      | ([($bv | spread), ($nv | spread)] | max) as $noise
+      | (if ($bv | length) < 2 or ($nv | length) < 2 then null
+         else [($bv | spread), ($nv | spread)] | max end) as $noise
       | (if $bm == null or $nm == null or $bm == 0 then null else ($nm - $bm) / $bm * 100 end) as $d
       | (if $d == null then "–"
+         elif ($d | r1) == 0 then "0%"
          else (if $d > 0 then "+" else "" end) + ($d | r1 | tostring) + "%"
-           + (if ($d | fabs) <= $noise or ($d | r1) == 0 then ""
+           + (if $noise == null or ($d | fabs) <= $noise then ""
               elif ($d > 0) == $higher then " better" else " worse" end) end) as $change
-      | "| \($run) | \($label) | \(if $bm == null then null else $bm * $scale end | fmt) | \(if $nm == null then null else $nm * $scale end | fmt) | \($change) | \($noise | r1)% | \($bc) / \($nc) |"),
+      | "| \($run) | \($label) | \(if $bm == null then null else $bm * $scale end | fmt) | \(if $nm == null then null else $nm * $scale end | fmt) | \($change) | \(if $noise == null then "–" else "\($noise | r1)%" end) | \($bc) / \($nc) |"),
     # A run that never passed has no row above, so name every failure here.
     ([[$bl, $b], [$nl, $n]][] as [$label, $rows] | $runs[] as $run
       | [$rows[] | select("\(.input)-\(.scenario)" == $run)] as $all
