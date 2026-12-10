@@ -40,7 +40,7 @@ on:
         type: string
         default: https://github.com/open-telemetry/opentelemetry-collector-contrib.git
       contrib_ref:
-        description: contrib branch, tag, SHA, pull/N/head, or a pull request number
+        description: "contrib branch, tag, SHA, pull/N/head, pull request number or URL, or a fork branch as owner:branch"
         type: string
         default: main
       events:
