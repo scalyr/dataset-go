@@ -39,10 +39,14 @@ import (
 // events of a call lasts longer than MaxLifetime, a tick would split them.
 // Call it after NewClient and before the first AddEvents, which starts the
 // session goroutine that reads it.
-func sendWhenBufferHas(client *DataSetClient, want *atomic.Int64) {
+// The returned value can be changed between calls.
+func sendWhenBufferHas(client *DataSetClient, n int64) *atomic.Int64 {
+	want := &atomic.Int64{}
+	want.Store(n)
 	client.lifetimeTickHook = func(b *buffer.Buffer) bool {
 		return int64(b.CountEvents()) >= want.Load()
 	}
+	return want
 }
 
 // assertEventsAccounted checks Enqueued = Processed + Dropped + Broken and the
@@ -84,9 +88,7 @@ func TestEventsOfRejectedBufferAreCountedAsDropped(t *testing.T) {
 	), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
 	require.NoError(t, err)
-	var want atomic.Int64
-	want.Store(3)
-	sendWhenBufferHas(client, &want)
+	sendWhenBufferHas(client, 3)
 
 	require.NoError(t, client.AddEvents(threeBundles()))
 	waitForBuffersDone(t, client, 1)
@@ -117,9 +119,7 @@ func TestEventsOfBufferDroppedAfterRetriesAreCountedAsDropped(t *testing.T) {
 	), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
 	require.NoError(t, err)
-	var want atomic.Int64
-	want.Store(3)
-	sendWhenBufferHas(client, &want)
+	sendWhenBufferHas(client, 3)
 
 	require.NoError(t, client.AddEvents(threeBundles()))
 	waitForBuffersDone(t, client, 1)
@@ -150,11 +150,8 @@ func TestOnlyEventsOfDroppedBufferAreCountedAsDropped(t *testing.T) {
 	), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
 	require.NoError(t, err)
-	var want atomic.Int64
-	want.Store(3)
-	sendWhenBufferHas(client, &want)
+	want := sendWhenBufferHas(client, 1)
 
-	want.Store(1)
 	require.NoError(t, client.AddEvents([]*add_events.EventBundle{smallBundle("lost")}))
 	waitForBuffersDone(t, client, 1)
 	want.Store(3)
@@ -190,9 +187,7 @@ func TestEventsSuccessRateWithOneOfTwoBuffersDropped(t *testing.T) {
 	), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
 	require.NoError(t, err)
-	var want atomic.Int64
-	want.Store(3)
-	sendWhenBufferHas(client, &want)
+	sendWhenBufferHas(client, 3)
 
 	require.NoError(t, client.AddEvents(threeBundles()))
 	waitForBuffersDone(t, client, 1)
@@ -222,9 +217,7 @@ func TestEventsOfBufferWithUnbuildablePayloadAreCountedAsDropped(t *testing.T) {
 	), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
 	require.NoError(t, err)
-	var want atomic.Int64
-	want.Store(3)
-	sendWhenBufferHas(client, &want)
+	sendWhenBufferHas(client, 3)
 
 	bundles := threeBundles()
 	bundles[1].Event.Attrs["flaky"] = failsOnSecondMarshal{calls: &atomic.Int32{}}
@@ -259,9 +252,7 @@ func TestShutdownCountsEventsOfBufferDroppedDuringShutdown(t *testing.T) {
 	logs := &logRecorder{}
 	client, err := NewClient(cfg, &http.Client{}, logs.logger(), nil, nil)
 	require.NoError(t, err)
-	var want atomic.Int64
-	want.Store(3)
-	sendWhenBufferHas(client, &want)
+	sendWhenBufferHas(client, 3)
 
 	require.NoError(t, client.AddEvents(threeBundles()))
 	<-seen
