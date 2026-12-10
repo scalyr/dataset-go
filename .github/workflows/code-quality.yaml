@@ -67,8 +67,10 @@ jobs:
         run: ./scripts/check-stress-logs_test.sh
       - name: Check required-check workflows run in the merge queue
         run: ./scripts/check-merge-group_test.sh
-      - name: Check every dependency is pinned by hash
+      - name: Test scripts/check-pins.sh
         run: ./scripts/check-pins_test.sh
+      - name: Check every dependency is pinned by hash
+        run: make check-pins
       - name: Test scripts/bench-compare.sh
         run: ./scripts/bench-compare_test.sh
       # Python and every Python tool come from uv.lock (pyproject.toml). uv

@@ -65,6 +65,10 @@ dev-tools-update: ## Upgrade the pinned Python and Go dev tools (Dependabot does
 .PHONY: lint
 lint: pre-commit-run ## Lint and format checks (alias of pre-commit-run)
 
+.PHONY: check-pins
+check-pins: ## Check that every dependency CI fetches is pinned by hash
+	./scripts/check-pins.sh
+
 .PHONY: go-versions
 go-versions: ## Print the Go versions CI tests with
 	./scripts/go-versions.sh --json

@@ -135,7 +135,8 @@ Run `make help` for the full list. These are the targets that matter:
 | ----------------------------- | --------------------------------------------------------------------------- |
 | `make test-unit`              | Run the fast feedback loop: all packages, `-race`, no `long_running` tests  |
 | `make test`                   | Run all tests, including the `long_running` ones (as CI does)               |
-| `make lint`                   | Run the pre-commit hooks: Go linters and formatters, shellcheck, actionlint, zizmor, schema checks |
+| `make lint`                   | Run the pre-commit hooks: Go linters and formatters, shellcheck, actionlint, zizmor, schema checks, pin check |
+| `make check-pins`             | Check that every dependency CI fetches is pinned by hash (also a pre-commit hook and a CI step) |
 | `make test-scripts`           | Run the tests for the shell scripts in `scripts/`                           |
 | `make stress-test`            | Stress test the library through `examples/stress` (takes a few minutes)     |
 | `make fuzz FUZZ=FuzzAddBundle FUZZTIME=30s` | Fuzz one target (`make fuzz-targets` lists them) with `-race` and `FUZZ_PARALLEL=4` workers (memory grows with them); a crash is saved under `testdata/fuzz/` |

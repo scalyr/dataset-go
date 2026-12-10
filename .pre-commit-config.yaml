@@ -151,6 +151,13 @@ repos:
         language: system
         files: ^\.github/
         pass_filenames: false
+      # Every dependency CI fetches is pinned by hash (scripts/check-pins.sh).
+      - id: check-pins
+        name: check every dependency is pinned by hash
+        entry: scripts/check-pins.sh
+        language: system
+        files: ^(\.github/workflows/.*\.ya?ml|Makefile|scripts/.*\.sh)$
+        pass_filenames: false
       - id: check-github-workflows
         name: validate GitHub workflows against their schema
         entry: uv run --frozen check-jsonschema --builtin-schema vendor.github-workflows

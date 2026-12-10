@@ -222,13 +222,15 @@ for tool in ${go_hook_tools}; do
   fi
 done
 
-# Per hook block: the entry must run a pinned tool, unless the hook is
-# `language: fail` (it runs nothing; its entry is the error message).
+# Per hook block: the entry must run a pinned tool, or a script of this repo
+# (it installs nothing, and scripts/check-pins.sh checks what it fetches),
+# unless the hook is `language: fail` (it runs nothing; its entry is the error
+# message).
 unpinned=$( {
   grep -nE '^ *repo:' "${repo_root}/.pre-commit-config.yaml" | grep -vE 'repo: *local$'
   awk '
     function check() {
-      if (id != "" && lang != "fail" && entry !~ /^(uv run --frozen |scripts\/go-tool\.sh )/)
+      if (id != "" && lang != "fail" && entry !~ /^(uv run --frozen |scripts\/go-tool\.sh |scripts\/[a-z0-9-]+\.sh( |$))/)
         print "hook " id ": entry: " entry
     }
     /^ *- id:/ { check(); id = $3; entry = ""; lang = "" }
