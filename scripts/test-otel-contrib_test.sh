@@ -278,7 +278,7 @@ git -C "${seed}" revert --quiet --no-edit HEAD >/dev/null
 git -C "${seed}" push --quiet "${upstream}" main
 
 # --- sad: unknown arguments are rejected ---
-for args in "extra" "--checkout-only extra" "--checkout"; do
+for args in "extra" "--checkout-only extra" "--checkout" "--prepare extra" "--checkout-only --prepare"; do
   # shellcheck disable=SC2086 # split on purpose
   run "${tree}" "${dir}" ${args}
   if [[ ${rc} -eq 2 && "${out}" == *Usage* && -z "${calls}" ]]; then
@@ -323,6 +323,46 @@ if [[ ${rc1} -eq 0 && "${head1}" == "${release_sha}" && ${rc} -eq 0 && "$(head_o
   pass "CONTRIB_REF picks the branch, and a reused clone switches back to main"
 else
   fail "CONTRIB_REF picks the branch, and a reused clone switches back to main" "rc1=${rc1} head1=${head1} rc=${rc}"
+fi
+
+# --- edge: CONTRIB_REF may be a commit SHA, pull/<N>/head or a bare PR number ---
+# A pull request lives on upstream as refs/pull/<N>/head, also when it comes from a fork.
+git -C "${seed}" checkout --quiet -b fork-branch
+echo "from a fork" >"${seed}/README.md"
+git -C "${seed}" commit --quiet -am "fork change"
+pr_sha=$(git -C "${seed}" rev-parse HEAD)
+git -C "${seed}" push --quiet "${upstream}" HEAD:refs/pull/7/head
+git -C "${seed}" checkout --quiet main
+for ref in "${release_sha}" "pull/7/head" "7"; do
+  want="${pr_sha}"
+  [[ "${ref}" == "${release_sha}" ]] && want="${release_sha}"
+  fresh="${work}/ref-${ref//\//-}"
+  CONTRIB_REF="${ref}" run "${tree}" "${fresh}" --checkout-only
+  rc1=${rc}
+  head1=$(head_of "${fresh}" 2>/dev/null)
+  CONTRIB_REF="${ref}" run "${tree}" "${refdir}" --checkout-only
+  if [[ ${rc1} -eq 0 && "${head1}" == "${want}" && ${rc} -eq 0 && "$(head_of "${refdir}")" == "${want}" ]]; then
+    pass "CONTRIB_REF=${ref} is checked out in a fresh and in a reused clone"
+  else
+    fail "CONTRIB_REF=${ref} is checked out in a fresh and in a reused clone" "rc1=${rc1} head1=${head1} rc=${rc} out=${out}"
+  fi
+done
+if [[ "${out}" == *"pull/7/head"* ]]; then
+  pass "a bare PR number is reported as pull/<N>/head"
+else
+  fail "a bare PR number is reported as pull/<N>/head" "out=${out}"
+fi
+
+# --- sad: a ref that does not exist fails loudly, for a fresh and a reused clone ---
+CONTRIB_REF=no-such-branch run "${tree}" "${work}/ref-missing"
+rc1=${rc}
+out1=${out}
+CONTRIB_REF=no-such-branch run "${tree}" "${refdir}"
+if [[ ${rc1} -ne 0 && "${out1}" == *"cannot fetch 'no-such-branch'"* && ${rc} -ne 0 &&
+  "${out}" == *"cannot fetch 'no-such-branch'"* && -z "${calls}" ]]; then
+  pass "a missing CONTRIB_REF fails with a clear error and runs nothing"
+else
+  fail "a missing CONTRIB_REF fails with a clear error and runs nothing" "rc1=${rc1} out1=${out1} rc=${rc} out=${out}"
 fi
 
 # --- sad: a go.mod without a module line is rejected ---
@@ -539,6 +579,15 @@ if [[ ${rc} -eq 0 && "${out}" != *"contrib patch"* && -z "$(git -C "${pcontrib}"
   pass "--checkout-only applies no patches"
 else
   fail "--checkout-only applies no patches" "rc=${rc} out=${out}"
+fi
+
+# --- happy: --prepare applies the patches but edits no go.mod and runs no go or make ---
+run "${ptree}" "${pcontrib}" --prepare
+if [[ ${rc} -eq 0 && "${out}" == *"merged.patch: applied"* && "${out}" == *"is prepared at"* && -z "${calls}" &&
+  "$(git -C "${pcontrib}" status --porcelain)" == *"${target}"* ]]; then
+  pass "--prepare applies the patches and runs no go or make"
+else
+  fail "--prepare applies the patches and runs no go or make" "rc=${rc} out=${out} calls=${calls}"
 fi
 
 # --- sad: an applied patch does not hide a failing check ---
