@@ -1,0 +1,12 @@
+# otlp input: contrib's telemetrygen sends the logs over OTLP/gRPC.
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: ${env:E2E_OTLP_ENDPOINT}
+
+service:
+  pipelines:
+    logs:
+      receivers: [otlp]
+      exporters: [dataset]

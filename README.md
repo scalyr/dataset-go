@@ -173,6 +173,42 @@ downloads it.
 The check is not required for merging: contrib `main` can break for reasons
 unrelated to this library, and that would block Dependabot auto-merge.
 
+`CONTRIB_REF` (default `main`) may be a branch, tag, commit SHA, `pull/<N>/head`
+or just a pull request number. A pull request from a fork is fetched from the
+upstream repository, so the fork's URL is not needed.
+
+### End to end through a collector
+
+`make test-collector-e2e` ([`run-collector-e2e.sh`](scripts/run-collector-e2e.sh))
+builds a real collector with the
+[OpenTelemetry Collector Builder](https://opentelemetry.io/docs/collector/custom-collector/)
+from the contrib checkout above (with its patches) and this checkout `replace`d
+in, and checks that it delivers every log to
+[`examples/dummy-server`](examples/dummy-server) exactly once. Component and
+builder versions come from the contrib checkout, so nothing here needs bumping.
+It runs four times: the logs come either from
+[`examples/logs-generator`](examples/logs-generator) files tailed by the
+`filelog` receiver (we control the shape of the data), or from contrib's
+`telemetrygen` over OTLP (the official tool); and the server either accepts
+everything, or starts with a 530 outage and recovers. The collector configs are
+in [`e2e/collector/`](e2e/collector). `--input`, `--scenario` and `--events`
+pick one run; the script's header lists the settings. Each run appends a JSON
+line with the counts, throughput and SHAs to `e2e-out/results.jsonl`.
+
+The [`collector-e2e`](.github/workflows/collector-e2e.yaml) workflow runs it on
+demand, for a contrib change or a dataset-go branch (and, against contrib
+`main`, on PRs that change the e2e itself):
+
+```bash
+# contrib pull request 53714 against dataset-go main
+gh workflow run collector-e2e.yaml -f contrib_ref=53714
+# a dataset-go branch against contrib main
+gh workflow run collector-e2e.yaml -f dataset_go_ref=my-branch
+```
+
+Its job summary shows a table of the runs, and the artifact holds the
+collector and server logs.
+
 ### Automated updates
 
 The repository is meant to keep itself current without a maintainer.

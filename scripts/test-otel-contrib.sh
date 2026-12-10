@@ -134,8 +134,10 @@ if ${checkout_only}; then
   echo "${CONTRIB_DIR} is at ${CONTRIB_REPO} ${CONTRIB_REF} ${sha}"
   exit 0
 fi
-echo "Testing ${module} from ${root}"
-echo "against ${CONTRIB_REPO} ${CONTRIB_REF} at ${sha}"
+if ! ${prepare_only}; then
+  echo "Testing ${module} from ${root}"
+  echo "against ${CONTRIB_REPO} ${CONTRIB_REF} at ${sha}"
+fi
 
 [[ -f "${CONTRIB_DIR}/${EXPORTER}/go.mod" ]] || die "${EXPORTER}/go.mod not found in ${CONTRIB_DIR}"
 

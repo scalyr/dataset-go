@@ -1,0 +1,31 @@
+# The dataset exporter and service settings shared by both inputs; the
+# collector is started with this file and config-<input>.yaml, which are merged.
+exporters:
+  dataset:
+    dataset_url: ${env:E2E_SERVER_URL}
+    api_key: e2e
+    buffer:
+      max_lifetime: 1s
+      group_by: [log.file.name]
+      # Short enough that the outage scenario recovers within a few seconds of
+      # the server coming back.
+      retry_initial_interval: 100ms
+      retry_max_interval: 1s
+      retry_max_elapsed_time: 120s
+      retry_shutdown_timeout: 60s
+    retry_on_failure:
+      enabled: true
+      initial_interval: 100ms
+      max_interval: 1s
+      max_elapsed_time: 0s
+    # Block the receiver instead of dropping data when the queue is full, so
+    # that an outage applies back-pressure rather than losing events.
+    sending_queue:
+      block_on_overflow: true
+
+service:
+  telemetry:
+    metrics:
+      level: none
+    logs:
+      level: info
