@@ -85,9 +85,10 @@ updates:
     groups:
       all:
         patterns: ["*"]
-    # The hashicorp modules are only indirect requirements of golangci-lint
-    # and its linters, and move when golangci-lint is updated. Do not bump them
-    # on their own. This ignore also stops security updates for them.
+    # Go dev tools module (tools/go.mod) only: the hashicorp modules are
+    # indirect requirements of golangci-lint and its linters, so do not bump
+    # them on their own. This ignore also stops security updates for them
+    # (Dependabot alerts still fire).
     ignore:
       - dependency-name: "github.com/hashicorp/*"
 
