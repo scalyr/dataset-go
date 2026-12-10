@@ -149,9 +149,11 @@ jobs:
       # branch's patches adapt contrib to this branch's dataset-go, and may not
       # build against main's. Always upstream contrib main, also when this run
       # tests a fork. The fake server and the log generator are this branch's
-      # for both, so only the collectors differ. Nothing to compare when both
-      # already are main. A broken main only loses the comparison: the next
-      # step runs without it when its collector is missing.
+      # for both, so only the collectors differ; so are the collector configs,
+      # and a component this branch adds to the builder template and uses in
+      # them makes every main run fail. Nothing to compare when both already
+      # are main. A broken main only loses the comparison: the next step runs
+      # without it when its collector is missing, or warns and drops it.
       - name: Build the collector from dataset-go main and contrib main
         if: ${{ env.COMPARE == 'true' }}
         continue-on-error: true
