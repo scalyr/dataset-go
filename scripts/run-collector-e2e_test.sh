@@ -46,6 +46,13 @@ EOF
 cat >"${prebuilt}/otelcol-e2e" <<'EOF'
 #!/usr/bin/env bash
 trap 'exit ${FAKE_COL_RC:-0}' TERM
+# Its own /proc entry for E2E_PROC, as Linux would have it (utime 250, stime
+# 50 ticks; the name has a space and a parenthesis), before the driver can read it.
+if [[ -n "${FAKE_PROC:-}" ]]; then
+  mkdir -p "${FAKE_PROC}/$$"
+  echo "$$ (otel col) ${FAKE_STAT_TAIL-S 1 1 1 0 -1 4194304 0 0 0 0 250 50 0 0 20 0 1}" >"${FAKE_PROC}/$$/stat"
+  printf 'Name:\totelcol\nVmHWM:\t   20480 kB\nVmRSS:\t   10240 kB\n' >"${FAKE_PROC}/$$/status"
+fi
 # Only now may the driver see the events and send TERM (see the fake curl):
 # a TERM before the trap above would kill bash with 143.
 : >"${CALL_LOG}.colready"
@@ -99,8 +106,12 @@ for line in sys.stdin:
     d = json.loads(line)
     for k in ("input","scenario","verdict","reason","events_expected","events","requests","failures",
               "bytes_raw","bytes_compressed","seconds","events_per_s","mb_per_s","contrib_repo",
-              "contrib_ref","contrib_sha","dataset_go_sha"):
+              "contrib_ref","contrib_sha","dataset_go_sha","collector_cpu_ms","collector_peak_rss_kb"):
         assert k in d, k
+    for k in ("collector_cpu_ms", "collector_peak_rss_kb"):
+        assert d[k] is None or isinstance(d[k], int), (k, d[k])
+    assert isinstance(d["seconds"], (int, float)) and d["seconds"] > 0, d["seconds"]
+    assert d["events_per_s"] == int(d["events"] / d["seconds"] + 1e-9), (d["events_per_s"], d["seconds"])
     assert d["verdict"] in ("pass", "fail"), d["verdict"]
     assert isinstance(d["mb_per_s"], (int, float)), d["mb_per_s"]
     assert isinstance(d["events"], int), d["events"]' <<<"$1"; }
@@ -256,6 +267,48 @@ if [[ ${rc} -eq 0 ]] && json_ok "${results}" && [[ "${results}" == *'feat/\"x\"\
   pass "a contrib ref with quotes and backslashes is escaped in the JSON"
 else
   fail "a contrib ref with quotes and backslashes is escaped in the JSON" "results=${results}"
+fi
+
+# --- happy: the collector's CPU time and peak RSS come from its /proc entry ---
+ticks=$(getconf CLK_TCK)
+FAKE_EVENTS=1 FAKE_PROC="${work}/proc" E2E_PROC="${work}/proc" run --input filelog --scenario delivery --events 1
+cpu=$(jq -r .collector_cpu_ms <<<"${results}" 2>/dev/null)
+rss=$(jq -r .collector_peak_rss_kb <<<"${results}" 2>/dev/null)
+if [[ ${rc} -eq 0 ]] && json_ok "${results}" && [[ "${cpu}" == "$((300 * 1000 / ticks))" && "${rss}" == 20480 ]]; then
+  pass "collector_cpu_ms is utime + stime and collector_peak_rss_kb is VmHWM"
+else
+  fail "collector_cpu_ms is utime + stime and collector_peak_rss_kb is VmHWM" "rc=${rc} cpu=${cpu} rss=${rss} results=${results}"
+fi
+
+# --- edge: no /proc, or a malformed entry, leaves them null and the run passes ---
+mkdir -p "${work}/noproc"
+for case in "noproc|" "short|S 1 2" "words|S 1 1 1 0 -1 4194304 0 0 0 0 x y 0 0"; do
+  label="${case%%|*}" tail="${case#*|}"
+  proc="${work}/proc-${label}"
+  [[ "${label}" == noproc ]] && proc="${work}/noproc"
+  if [[ "${label}" == noproc ]]; then
+    FAKE_EVENTS=1 E2E_PROC="${proc}" run --input filelog --scenario delivery --events 1
+  else
+    FAKE_EVENTS=1 FAKE_PROC="${proc}" FAKE_STAT_TAIL="${tail}" E2E_PROC="${proc}" run --input filelog --scenario delivery --events 1
+  fi
+  cpu=$(jq -r .collector_cpu_ms <<<"${results}" 2>/dev/null)
+  rss=$(jq -r .collector_peak_rss_kb <<<"${results}" 2>/dev/null)
+  want_rss=20480
+  [[ "${label}" == noproc ]] && want_rss=null
+  if [[ ${rc} -eq 0 ]] && json_ok "${results}" && [[ "${cpu}" == null && "${rss}" == "${want_rss}" ]]; then
+    pass "a ${label} /proc entry gives a null CPU time, and the run passes"
+  else
+    fail "a ${label} /proc entry gives a null CPU time, and the run passes" "rc=${rc} cpu=${cpu} rss=${rss} out=${out}"
+  fi
+done
+
+# --- conformance: the run's time is in seconds with milliseconds, and the log line agrees ---
+FAKE_EVENTS=1 run --input filelog --scenario delivery --events 1
+secs=$(jq -r .seconds <<<"${results}" 2>/dev/null)
+if [[ ${rc} -eq 0 && "${secs}" =~ ^[0-9]+(\.[0-9]{1,3})?$ && "${out}" =~ \(1/1\ events,\ 0\ failed\ requests,\ [0-9]+\.[0-9]{3}s\) ]]; then
+  pass "seconds has at most three decimals and the log shows them"
+else
+  fail "seconds has at most three decimals and the log shows them" "secs=${secs} out=${out}"
 fi
 
 # --- sad: invalid arguments and settings are rejected ---

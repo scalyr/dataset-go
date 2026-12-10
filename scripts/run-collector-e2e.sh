@@ -23,7 +23,10 @@
 # server did fail requests. It counts, it does not identify events: k lost and
 # k duplicated events would cancel out. Every run is attempted; the script fails if any failed.
 # Each run appends one JSON line to ${E2E_OUT}/results.jsonl (events, requests,
-# failures, bytes, seconds, events_per_s, mb_per_s, contrib and dataset-go SHAs).
+# failures, bytes, seconds, events_per_s, mb_per_s, contrib and dataset-go SHAs;
+# on Linux also the collector's CPU time and peak RSS, read from /proc once
+# every event arrived, before the shutdown). scripts/compare-collector-e2e.sh
+# compares two such files.
 #
 # Environment:
 #   CONTRIB_DIR, CONTRIB_REPO, CONTRIB_REF - the contrib checkout, as for
@@ -41,6 +44,7 @@
 #                    DataSet session each (default 4)
 #   E2E_PREBUILT   - a directory with otelcol-e2e, telemetrygen, dummy-server and
 #                    logs-generator: skip the checkout and the build (tests use it)
+#   E2E_PROC       - where /proc is (default /proc; tests point it at a fixture)
 
 set -euo pipefail
 
@@ -173,6 +177,38 @@ trap cleanup EXIT
 # stat FIELD JSON : a numeric field of the server's /stats answer
 stat() { sed -n "s/.*\"$1\":\([0-9][0-9]*\).*/\1/p" <<<"$2"; }
 now() { date +%s; }
+# now_ms : wall clock in milliseconds. Runs take seconds, so whole seconds hide
+# any change; bash < 5 (macOS) has no EPOCHREALTIME and falls back to them.
+# The run's end is when the poll loop sees the last event, so its resolution
+# is the loop's 0.2s sleep plus a curl, not a millisecond.
+now_ms() {
+  if [[ -n "${EPOCHREALTIME:-}" ]]; then
+    local us="${EPOCHREALTIME/[.,]/}"
+    echo $((us / 1000))
+  else
+    echo $(($(date +%s) * 1000))
+  fi
+}
+
+# proc_usage PID : sets cpu_ms (user + system) and rss_kb (peak resident set) of
+# a running process, or both to null where there is no /proc.
+proc_usage() {
+  local dir="${E2E_PROC:-/proc}/$1" stat ticks
+  cpu_ms=null rss_kb=null
+  stat="$(cat "${dir}/stat" 2>/dev/null)" || return 0
+  # The name in field 2 is in parentheses and may hold spaces; utime and stime
+  # are fields 14 and 15, so 12 and 13 after it.
+  stat="${stat##*) }"
+  local f
+  read -r -a f <<<"${stat}"
+  ticks="$(getconf CLK_TCK 2>/dev/null)" || ticks=100
+  [[ "${f[11]:-}" =~ ^[0-9]+$ && "${f[12]:-}" =~ ^[0-9]+$ && "${ticks}" =~ ^[1-9][0-9]*$ ]] &&
+    cpu_ms=$(((f[11] + f[12]) * 1000 / ticks))
+  local hwm
+  hwm="$(awk '$1 == "VmHWM:" { print $2 }' "${dir}/status" 2>/dev/null)" || hwm=""
+  [[ "${hwm}" =~ ^[0-9]+$ ]] && rss_kb="${hwm}"
+  return 0
+}
 
 # free_port : a port nothing listens on, for the OTLP receiver
 free_port() {
@@ -228,7 +264,7 @@ run_one() {
   fi
 
   local start
-  start="$(now)"
+  start="$(now_ms)"
   "${bin}/otelcol-e2e" "${configs[@]}" >"${dir}/collector.log" 2>&1 &
   local col_pid=$!
   pids+=("${col_pid}")
@@ -284,8 +320,10 @@ run_one() {
     [[ $(now) -lt ${deadline} ]] || { echo "${name}: timed out after ${E2E_TIMEOUT_S}s"; break; }
     sleep 0.2
   done
-  local seconds=$(($(now) - start))
-  [[ ${seconds} -gt 0 ]] || seconds=1
+  local ms=$(($(now_ms) - start))
+  [[ ${ms} -gt 0 ]] || ms=1
+  local cpu_ms rss_kb
+  proc_usage "${col_pid}"
 
   if [[ -n "${gen_pid}" ]]; then
     # Everything arrived: telemetrygen is only exiting, give it E2E_GEN_EXIT_S. Otherwise
@@ -352,14 +390,15 @@ run_one() {
   jq -nc --arg input "${input}" --arg scenario "${scenario}" --arg verdict "${verdict}" --arg reason "${reason}" \
     --argjson events_expected "${events}" --argjson events "${received}" --argjson requests "${requests}" \
     --argjson failures "${failures}" --argjson bytes_raw "${bytes_raw}" --argjson bytes_compressed "${bytes_comp}" \
-    --argjson seconds "${seconds}" \
+    --argjson ms "${ms}" --argjson collector_cpu_ms "${cpu_ms}" --argjson collector_peak_rss_kb "${rss_kb}" \
     --arg contrib_repo "${CONTRIB_REPO:-https://github.com/open-telemetry/opentelemetry-collector-contrib.git}" \
     --arg contrib_ref "${CONTRIB_REF:-main}" --arg contrib_sha "${contrib_sha}" --arg dataset_go_sha "${dataset_go_sha}" \
     '{$input, $scenario, $verdict, $reason, $events_expected, $events, $requests, $failures, $bytes_raw,
-      $bytes_compressed, $seconds, events_per_s: ($events / $seconds | floor),
-      mb_per_s: ($bytes_raw / $seconds / 1048576 * 100 | round / 100),
+      $bytes_compressed, seconds: ($ms / 1000), events_per_s: ($events * 1000 / $ms | floor),
+      mb_per_s: ($bytes_raw * 1000 / $ms / 1048576 * 100 | round / 100),
+      $collector_cpu_ms, $collector_peak_rss_kb,
       $contrib_repo, $contrib_ref, $contrib_sha, $dataset_go_sha}' >>"${E2E_OUT}/results.jsonl"
-  echo "${name}: ${verdict}: ${reason} (${received}/${events} events, ${failures} failed requests, ${seconds}s)"
+  echo "${name}: ${verdict}: ${reason} (${received}/${events} events, ${failures} failed requests, $((ms / 1000)).$(printf %03d $((ms % 1000)))s)"
   [[ "${verdict}" == pass ]]
 }
 
