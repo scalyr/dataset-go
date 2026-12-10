@@ -27,7 +27,9 @@
 #                   the script refuses a directory whose origin is not CONTRIB_REPO.
 #   CONTRIB_REPO  - contrib clone URL (default the upstream GitHub repo)
 #   CONTRIB_REF   - what to test against (default main): a branch, tag, full commit SHA,
-#                   `pull/<N>/head`, or just the pull request number <N>. A pull request
+#                   `pull/<N>/head`, the pull request number <N> or its URL, or `<owner>:<branch>`
+#                   (a pull request's head label as GitHub shows it: that branch of the fork
+#                   <owner>/<repo>, <repo> being CONTRIB_REPO's repo name). A pull request
 #                   from a fork is fetched from CONTRIB_REPO, so the fork needs no URL.
 #   CONTRIB_TARGETS - contrib make targets run, in order, in the exporter directory after
 #                   `make tidy` (default: see DEFAULT_TARGETS). Contrib's make variables,
@@ -72,20 +74,44 @@ fi
 CONTRIB_DIR="${CONTRIB_DIR:-${XDG_CACHE_HOME:-${HOME}/.cache}/dataset-go/opentelemetry-collector-contrib}"
 CONTRIB_REPO="${CONTRIB_REPO:-https://github.com/open-telemetry/opentelemetry-collector-contrib.git}"
 CONTRIB_REF="${CONTRIB_REF:-main}"
+die() {
+  echo "test-otel-contrib: $*" >&2
+  exit 1
+}
+
+# Where the ref is fetched from. Not always origin: an <owner>:<branch> ref is
+# fetched from the fork, and origin stays CONTRIB_REPO, so a reused clone passes
+# the origin check below whichever fork a run tests.
+fetch_from=origin
+fetch_url="${CONTRIB_REPO}"
+# CONTRIB_REPO split into everything before the owner, the owner, and the repo
+# (https://github.com/ + open-telemetry + opentelemetry-collector-contrib.git).
+repo_re='^(.*[/:])([^/:]+)/([^/]+)$'
 if [[ "${CONTRIB_REF}" =~ ^[0-9]+$ ]]; then
   CONTRIB_REF="pull/${CONTRIB_REF}/head"
+elif [[ "${CONTRIB_REF}" =~ ^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+)(/.*)?$ ]]; then
+  url_repo="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}" pr="${BASH_REMATCH[3]}"
+  [[ "${CONTRIB_REPO}" =~ ${repo_re} ]] && [[ "${BASH_REMATCH[2]}/${BASH_REMATCH[3]%.git}" == "${url_repo}" ]] ||
+    die "CONTRIB_REF '${CONTRIB_REF}' is a pull request of ${url_repo}, not of CONTRIB_REPO ${CONTRIB_REPO}"
+  CONTRIB_REF="pull/${pr}/head"
+elif [[ "${CONTRIB_REF}" == *:* ]]; then
+  # Git forbids ':' in ref names, so this cannot be a branch, tag or SHA.
+  [[ "${CONTRIB_REF}" =~ ^([A-Za-z0-9][A-Za-z0-9-]*):([^:]+)$ ]] ||
+    die "CONTRIB_REF '${CONTRIB_REF}' is neither a ref nor <owner>:<branch>"
+  owner="${BASH_REMATCH[1]}" branch="${BASH_REMATCH[2]}"
+  [[ "${CONTRIB_REPO}" =~ ${repo_re} ]] ||
+    die "CONTRIB_REPO '${CONTRIB_REPO}' has no <owner>/<repo> to put the fork owner ${owner} in"
+  fetch_url="${BASH_REMATCH[1]}${owner}/${BASH_REMATCH[3]}"
+  fetch_from="${fetch_url}"
+  CONTRIB_REF="${branch}"
 fi
+
 # test-no-race and benchmark find nothing in the exporter today; they are cheap
 # and pick up `//go:build !race` tests or benchmarks contrib adds later.
 DEFAULT_TARGETS="lint test test-no-race mod-integration-test benchmark"
 CONTRIB_TARGETS="${CONTRIB_TARGETS-${DEFAULT_TARGETS}}"
 export GOTOOLCHAIN="${GOTOOLCHAIN:-auto}"
 EXPORTER=exporter/datasetexporter
-
-die() {
-  echo "test-otel-contrib: $*" >&2
-  exit 1
-}
 
 read -r -a targets <<<"${CONTRIB_TARGETS}"
 [[ ${#targets[@]} -gt 0 ]] || die "CONTRIB_TARGETS is empty, nothing would be checked"
@@ -100,7 +126,7 @@ module="$(awk '$1 == "module" { print $2; exit }' "${root}/go.mod")"
 # Either clone, or reset the cached clone to the latest CONTRIB_REF. An empty
 # directory counts as missing, so a pre-created CI path works.
 if [[ ! -e "${CONTRIB_DIR}" ]] || [[ -d "${CONTRIB_DIR}" && -z "$(ls -A "${CONTRIB_DIR}")" ]]; then
-  echo "Cloning ${CONTRIB_REPO} (${CONTRIB_REF}) into ${CONTRIB_DIR}"
+  echo "Cloning ${fetch_url} (${CONTRIB_REF}) into ${CONTRIB_DIR}"
   # Not `git clone --branch`: it takes only a branch or a tag, and a fetch also
   # takes a SHA or pull/<N>/head.
   mkdir -p "${CONTRIB_DIR}"
@@ -109,9 +135,9 @@ if [[ ! -e "${CONTRIB_DIR}" ]] || [[ -d "${CONTRIB_DIR}" && -z "$(ls -A "${CONTR
   # On failure, drop the half-made clone: the directory was empty or missing,
   # and an empty one counts as missing, so the next run (e.g. with a fixed
   # CONTRIB_REPO) starts afresh instead of refusing the wrong origin.
-  if ! git -C "${CONTRIB_DIR}" fetch --quiet --depth 1 origin "${CONTRIB_REF}"; then
+  if ! git -C "${CONTRIB_DIR}" fetch --quiet --depth 1 "${fetch_from}" "${CONTRIB_REF}"; then
     rm -rf "${CONTRIB_DIR}/.git"
-    die "cannot fetch '${CONTRIB_REF}' from ${CONTRIB_REPO}"
+    die "cannot fetch '${CONTRIB_REF}' from ${fetch_url}"
   fi
   git -C "${CONTRIB_DIR}" checkout --quiet --detach FETCH_HEAD
 else
@@ -128,20 +154,20 @@ else
   [[ "${origin}" == "${CONTRIB_REPO}" ]] ||
     die "${CONTRIB_DIR} has origin '${origin}', expected '${CONTRIB_REPO}'; refusing to reset it"
   echo "Updating ${CONTRIB_DIR} to the latest ${CONTRIB_REF}"
-  git -C "${dir}" fetch --quiet --depth 1 origin "${CONTRIB_REF}" ||
-    die "cannot fetch '${CONTRIB_REF}' from ${CONTRIB_REPO}"
+  git -C "${dir}" fetch --quiet --depth 1 "${fetch_from}" "${CONTRIB_REF}" ||
+    die "cannot fetch '${CONTRIB_REF}' from ${fetch_url}"
   git -C "${dir}" checkout --quiet --force --detach FETCH_HEAD
   git -C "${dir}" clean --quiet -ffdx
 fi
 
 sha="$(git -C "${CONTRIB_DIR}" rev-parse HEAD)"
 if ${checkout_only}; then
-  echo "${CONTRIB_DIR} is at ${CONTRIB_REPO} ${CONTRIB_REF} ${sha}"
+  echo "${CONTRIB_DIR} is at ${fetch_url} ${CONTRIB_REF} ${sha}"
   exit 0
 fi
 if ! ${prepare_only}; then
   echo "Testing ${module} from ${root}"
-  echo "against ${CONTRIB_REPO} ${CONTRIB_REF} at ${sha}"
+  echo "against ${fetch_url} ${CONTRIB_REF} at ${sha}"
 fi
 
 [[ -f "${CONTRIB_DIR}/${EXPORTER}/go.mod" ]] || die "${EXPORTER}/go.mod not found in ${CONTRIB_DIR}"
@@ -167,7 +193,7 @@ for patch in ${patches[@]+"${patches[@]}"}; do
   fi
 done
 if ${prepare_only}; then
-  echo "${CONTRIB_DIR} is prepared at ${CONTRIB_REPO} ${CONTRIB_REF} ${sha}"
+  echo "${CONTRIB_DIR} is prepared at ${fetch_url} ${CONTRIB_REF} ${sha}"
   exit 0
 fi
 cd "${CONTRIB_DIR}/${EXPORTER}"
