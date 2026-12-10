@@ -84,6 +84,7 @@ test-scripts: ## Test the shell scripts in scripts/
 	./scripts/install-dev-tools_test.sh
 	./scripts/go-tool_test.sh
 	./scripts/check-merge-group_test.sh
+	./scripts/check-pins_test.sh
 	./scripts/bench-compare_test.sh
 	./scripts/fuzz_test.sh
 	./scripts/fuzz-ci_test.sh
@@ -196,11 +197,11 @@ test-otel-contrib: ## Run contrib's datasetexporter lint and tests against this 
 test-collector-e2e: ## Build a collector with contrib's datasetexporter and this checkout, check it delivers every log (network)
 	./scripts/run-collector-e2e.sh
 
-# Pinned, so a govulncheck release cannot change the result of an unchanged commit.
-GOVULNCHECK_VERSION ?= v1.10.0
+# Pinned in tools/go.mod (and by hash in tools/go.sum), so a govulncheck
+# release cannot change the result of an unchanged commit.
 .PHONY: govulncheck
 govulncheck: ## Check this module's code and dependencies for known vulnerabilities (network)
-	go run golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION) ./...
+	./scripts/go-tool.sh govulncheck ./...
 
 .PHONY: test-ci
 test-ci: test-all build-examples ## All tests and example builds

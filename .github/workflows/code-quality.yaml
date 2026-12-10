@@ -67,12 +67,19 @@ jobs:
         run: ./scripts/check-stress-logs_test.sh
       - name: Check required-check workflows run in the merge queue
         run: ./scripts/check-merge-group_test.sh
+      - name: Check every dependency is pinned by hash
+        run: ./scripts/check-pins_test.sh
       - name: Test scripts/bench-compare.sh
         run: ./scripts/bench-compare_test.sh
-      # Python and every Python tool come from uv.lock (pyproject.toml).
+      # Python and every Python tool come from uv.lock (pyproject.toml). uv
+      # itself is pinned here, with the SHA-256 of its x86_64 Linux archive
+      # (from the release's .sha256 asset); without `version` the action
+      # installs the latest uv. Dependabot does not update it.
       - name: Set up uv
         uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
         with:
+          version: 0.13.12
+          checksum: 0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee
           enable-cache: true
           cache-dependency-glob: uv.lock
       - name: Check uv.lock matches pyproject.toml

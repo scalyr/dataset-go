@@ -148,7 +148,7 @@ else
   [[ -n "${builder_ver}" ]] || die "no go.opentelemetry.io/collector/cmd/builder in ${contrib}/internal/tools/go.mod"
   render_manifest "${contrib}" "${E2E_OUT}/builder-config.yaml"
   echo "Building the collector with ocb ${builder_ver} (dataset-go ${DATASET_GO_DIR} at ${dataset_go_sha})"
-  go run "go.opentelemetry.io/collector/cmd/builder@${builder_ver}" --config "${E2E_OUT}/builder-config.yaml"
+  go run "go.opentelemetry.io/collector/cmd/builder@${builder_ver}" --config "${E2E_OUT}/builder-config.yaml" # check-pins: allow contrib pins this version, the Go checksum database its hash
   cp "${E2E_OUT}/otelcol/otelcol-e2e" "${bin}/otelcol-e2e"
   echo "Building telemetrygen from the contrib checkout"
   (cd "${contrib}/cmd/telemetrygen" && go build -o "${bin}/telemetrygen" .)

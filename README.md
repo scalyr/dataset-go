@@ -239,7 +239,11 @@ The repository is meant to keep itself current without a maintainer.
 GitHub Actions, one for the Go dev tools (`tools/`) and one for the Python dev
 tools (`uv.lock`), every week. Each waits a 7-day cooldown after a release.
 Actions are pinned to commit SHAs. Dependabot updates the SHA and its
-`# vX.Y.Z` comment together. The
+`# vX.Y.Z` comment together. Everything else CI fetches is pinned by hash too
+([`scripts/check-pins.sh`](scripts/check-pins.sh) enforces it): Go modules and
+tools by `go.sum`, Python tools by `uv.lock`, container images by digest, and
+uv by its checksum. Dependabot does not update the image digest
+(`secrets-scanner.yaml`) or uv (`code-quality.yaml`): bump those by hand. The
 [`auto-merge`](.github/workflows/auto-merge.yaml) workflow approves each one and
 enables squash auto-merge, so GitHub merges it once the required checks pass.
 
