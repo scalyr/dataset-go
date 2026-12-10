@@ -195,7 +195,10 @@ It runs four times: the logs come either from
 everything, or starts with a 530 outage and recovers. The collector configs are
 in [`e2e/collector/`](e2e/collector). `--input`, `--scenario` and `--events`
 pick one run; the script's header lists the settings. Each run appends a JSON
-line with the counts, throughput and SHAs to `e2e-out/results.jsonl`.
+line with the counts, throughput and SHAs to `e2e-out/results.jsonl`, on Linux
+also with the collector's CPU time and peak RSS.
+[`compare-collector-e2e.sh`](scripts/compare-collector-e2e.sh) compares two
+such files.
 
 The [`collector-e2e`](.github/workflows/collector-e2e.yaml) workflow runs it on
 demand, for a contrib change or a dataset-go branch (and, against contrib
@@ -210,8 +213,24 @@ gh workflow run collector-e2e.yaml -f contrib_ref=some-user:some-branch
 gh workflow run collector-e2e.yaml -f dataset_go_ref=my-branch
 ```
 
-Its job summary shows a table of the runs, and the artifact holds the
-collector and server logs.
+It also builds dataset-go `main` with upstream contrib `main` (with `main`'s
+own contrib patches), runs both builds in turn on the same runner (`repeat`,
+1 to 20, default 5, times each;
+[`repeat-collector-e2e.sh`](scripts/repeat-collector-e2e.sh)), and compares
+them in the job summary: per run, the median events/s, collector CPU time,
+peak RSS, requests and compressed bytes, the change, and the spread between
+repeats. A change within that spread is noise. Collector CPU time in the
+delivery runs is the steadiest metric, events/s varies more on the shared
+runner, and peak RSS, which follows the Go GC, varies most. A change is named better
+or worse only with at least 5 passing runs on each side; with fewer, chance
+alone names some. Both builds get the same fake server and log generators
+(`telemetrygen` included), so only the collectors differ. `-f compare=false` skips
+the second build, and so does a run that already tests both `main`s. Only the
+build under test can fail the job; a failing `main` is only a warning, and
+loses the comparison. The summary also lists every run, with its repeat. The artifact has
+`e2e-out/` (the build under test, with `results-all.jsonl` and
+`results-main.jsonl`, the results of every repeat) and `e2e-main/`, each with
+the collector and server logs of the last repeat.
 
 ### Automated updates
 
