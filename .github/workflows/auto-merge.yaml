@@ -18,25 +18,73 @@ on:
       - main
     types: [opened, reopened, synchronize]
 
-permissions:
-  contents: write
-  pull-requests: write
+# Serialize runs per PR, so a Withdraw never runs concurrently with an
+# earlier run's Approve and Enable auto-merge. GitHub keeps one pending run per
+# group, so a newer run can replace a pending Withdraw. That is safe: the newer
+# run either withdraws too (someone else started it) or is for Dependabot's own
+# regenerated commit, and its Approve checks the PR head is still that commit.
+# Re-check this before setting cancel-in-progress: true or widening the group.
+concurrency:
+  group: auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+permissions: {}
 
 jobs:
   auto-merge:
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
     env:
       GH_TOKEN: ${{ github.token }}
       PR_URL: ${{ github.event.pull_request.html_url }}
+      PR_API: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
-      # main requires one approving review. Needs the repo/org setting "Allow
-      # GitHub Actions to create and approve pull requests".
-      - name: Approve
+      # The author stays dependabot[bot] when someone else pushes to its branch
+      # (including "Update branch") or reopens the PR, so who triggered the run
+      # decides: github.actor is the pusher or reopener, and
+      # github.triggering_actor is also whoever re-ran the workflow (a re-run
+      # keeps github.actor). Such a run gets no automated approval, and an
+      # earlier one is withdrawn, so the PR needs a human approval and merge.
+      # The Approve and Enable conditions are the exact complement of this one,
+      # so every run takes one path. zizmor's bot-conditions fix would replace
+      # the actor checks with the author check, which reopens that hole.
+      - name: Withdraw approval and auto-merge after a push, reopen or re-run by someone else
+        if: github.actor != 'dependabot[bot]' || github.triggering_actor != 'dependabot[bot]'
         run: |
+          rc=0
+          armed=$(gh pr view "${PR_URL}" --json autoMergeRequest --jq '.autoMergeRequest != null') || rc=1
+          if [[ "${armed}" != "false" ]]; then
+            gh pr merge "${PR_URL}" --disable-auto || rc=1
+          fi
+          ids=$(gh api "${PR_API}/reviews" --paginate \
+            --jq '.[] | select(.user.login == "github-actions[bot]" and .state == "APPROVED") | .id') || rc=1
+          for id in ${ids}; do
+            gh api --method PUT "${PR_API}/reviews/${id}/dismissals" -f event=DISMISS \
+              -f message="Commits were pushed by someone other than Dependabot; this needs a human review." || rc=1
+          done
+          exit "${rc}"
+
+      # main requires one approving review. Needs the repo/org setting "Allow
+      # GitHub Actions to create and approve pull requests". Approval and merge
+      # are pinned to the commit this event is about, so a later push by someone
+      # else (or a race with one) is not approved or merged by this run.
+      - name: Approve
+        if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' && github.triggering_actor == 'dependabot[bot]'  # zizmor: ignore[bot-conditions] see the comment above the first step
+        run: |
+          head=$(gh pr view "${PR_URL}" --json headRefOid --jq .headRefOid)
+          if [[ "${head}" != "${HEAD_SHA}" ]]; then
+            echo "PR head ${head} is not ${HEAD_SHA}, which this run is for; not approving." >&2
+            exit 1
+          fi
           if [[ "$(gh pr view "${PR_URL}" --json reviewDecision --jq .reviewDecision)" != "APPROVED" ]]; then
-            gh pr review "${PR_URL}" --approve --body "Automated approval: Dependabot update; merges only after required checks pass."
+            gh api --method POST "${PR_API}/reviews" -f event=APPROVE -f commit_id="${HEAD_SHA}" \
+              -f body="Automated approval: Dependabot update; merges only after required checks pass."
           fi
 
       - name: Enable auto-merge
-        run: gh pr merge "${PR_URL}" --auto --squash
+        if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' && github.triggering_actor == 'dependabot[bot]'  # zizmor: ignore[bot-conditions] see the comment above the first step
+        run: gh pr merge "${PR_URL}" --auto --squash --match-head-commit "${HEAD_SHA}"
