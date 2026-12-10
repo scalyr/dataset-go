@@ -246,6 +246,9 @@ uv by its checksum. Dependabot does not update the image digest
 (`secrets-scanner.yaml`) or uv (`code-quality.yaml`): bump those by hand. The
 [`auto-merge`](.github/workflows/auto-merge.yaml) workflow approves each one and
 enables squash auto-merge, so GitHub merges it once the required checks pass.
+Both are pinned to the commit Dependabot pushed. If anyone else pushes to the
+PR (including "Update branch"), reopens it or re-runs the workflow, it
+withdraws its approval and auto-merge, and the PR needs a human review.
 
 It only uses `GITHUB_TOKEN`, so the merge commit does not trigger the `push`
 workflows on `main`. The nightly scheduled runs cover `main` instead.
