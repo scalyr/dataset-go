@@ -239,10 +239,21 @@ The repository is meant to keep itself current without a maintainer.
 GitHub Actions, one for the Go dev tools (`tools/`) and one for the Python dev
 tools (`uv.lock`), every week. Each waits a 7-day cooldown after a release.
 Actions are pinned to commit SHAs. Dependabot updates the SHA and its
-`# vX.Y.Z` comment together. Everything else CI fetches is pinned by hash too
-([`scripts/check-pins.sh`](scripts/check-pins.sh) enforces it): Go modules and
-tools by `go.sum`, Python tools by `uv.lock`, container images by digest, and
-uv by its checksum. Dependabot does not update the image digest
+`# vX.Y.Z` comment together. Everything else CI fetches is pinned by hash too:
+Go modules and tools by `go.sum`, Python tools by `uv.lock`, container images by
+digest, and uv by its checksum. These are the exceptions, chosen at run time:
+
+- the Go toolchains (`setup-go`, `go-version: stable` in `otel-contrib.yaml` and
+  `collector-e2e.yaml`, [`scripts/go-versions.sh`](scripts/go-versions.sh)),
+  which Go verifies through its checksum database;
+- the contrib checkout;
+- the collector builder, whose version comes from contrib and whose hash the Go
+  checksum database verifies.
+
+[`scripts/check-pins.sh`](scripts/check-pins.sh) fails CI on an action not
+pinned to a SHA, an image without a digest, a setup-uv step without a version
+and checksum, a `go run|install PKG@VERSION`, and a `curl`/`wget` line that
+does not say why it needs no pin (`# check-pins: allow <reason>`). Dependabot does not update the image digest
 (`secrets-scanner.yaml`) or uv (`code-quality.yaml`): bump those by hand. The
 [`auto-merge`](.github/workflows/auto-merge.yaml) workflow approves each one and
 enables squash auto-merge, so GitHub merges it once the required checks pass.

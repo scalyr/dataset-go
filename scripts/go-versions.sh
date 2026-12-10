@@ -58,7 +58,7 @@ floor="${major}.${rest%%.*}"
 if [[ -n "${GO_DL_JSON:-}" ]]; then
   releases=$(cat "${GO_DL_JSON}") || die "cannot read ${GO_DL_JSON}"
 else
-  releases=$(curl -fsSL --retry 3 "${dl_url}") || die "cannot fetch supported Go releases from ${dl_url}"
+  releases=$(curl -fsSL --retry 3 "${dl_url}") || die "cannot fetch supported Go releases from ${dl_url}" # check-pins: allow reads the release list; setup-go verifies the toolchain
 fi
 
 supported=$(echo "${releases}" |

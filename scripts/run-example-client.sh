@@ -96,8 +96,9 @@ query_page() {
   body=$(jq -cn --arg filter "param == '${PARAM}'" --arg token "${1:-}" --argjson max "${page_size}" \
     '{queryType: "log", filter: $filter, startTime: "1h", maxCount: $max, priority: "low"}
      + (if $token == "" then {} else {continuationToken: $token} end)')
-  code=$(curl -sS -o "${work}/resp" -w '%{http_code}' -X POST "${server}/api/query" \
-    -H "Content-Type: application/json" -H @"${work}/auth" --data-binary "${body}") || code=000
+  local args=(-sS -o "${work}/resp" -w '%{http_code}' -X POST "${server}/api/query"
+    -H "Content-Type: application/json" -H @"${work}/auth" --data-binary "${body}")
+  code=$(curl "${args[@]}") || code=000 # check-pins: allow DataSet query API, downloads nothing
   case "${code}" in
     200) ;;
     000 | 5??)

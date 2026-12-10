@@ -166,6 +166,48 @@ expect "an inline job container with a tag fails" 1 "${d}" "image golang:1.26 ha
 d=$(tree gorun "      - run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...")
 expect "go run PKG@VERSION in a workflow fails" 1 "${d}" "go run/install PKG@VERSION"
 
+d=$(tree goinstallflag "      - run: go install -trimpath golang.org/x/vuln/cmd/govulncheck@v1.10.0")
+expect "go install with a flag before PKG@VERSION fails" 1 "${d}" "go run/install PKG@VERSION"
+
+d=$(tree gorunC "      - run: go -C tools run golang.org/x/vuln/cmd/govulncheck@latest")
+expect "go -C DIR run PKG@VERSION fails" 1 "${d}" "go run/install PKG@VERSION"
+
+d=$(tree gorunv "      - run: go run -v -mod=mod golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...")
+expect "go run with several flags before PKG@VERSION fails" 1 "${d}" "go run/install PKG@VERSION"
+
+d=$(tree curl "      - run: curl -fsSL https://example.com/install.sh | sh")
+expect "curl in a workflow fails" 1 "${d}" "ci.yaml:[0-9]+: .curl./.wget."
+
+d=$(tree wget "      - run: echo")
+printf '#!/bin/sh\nwget https://example.com/tool.tgz\n' >"${d}/scripts/a.sh"
+expect "wget in a script fails" 1 "${d}" "scripts/a.sh:2: .curl./.wget."
+
+d=$(tree curlmake "      - run: make")
+# shellcheck disable=SC2016 # written literally into the fixture
+printf 'get:\n\tcurl -o tool "$(URL)"\n' >"${d}/Makefile"
+expect "curl in the Makefile fails" 1 "${d}" "Makefile:2: .curl./.wget."
+
+d=$(tree curlbare "      - run: curl -fsS http://localhost:8080/stats # check-pins: allow")
+expect "a curl line with an allow marker but no reason fails" 1 "${d}" ".curl./.wget."
+
+# Job b's `version` must not be read for job a's compact (unindented) step.
+# Job b calls a reusable workflow, so its `with:` comes before any `- ` item.
+mkdir -p "${work}/compact/.github/workflows"
+cat >"${work}/compact/.github/workflows/ci.yaml" <<EOF
+name: Fixture
+on: push
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: trufflesecurity/trufflehog@${sha}
+  b:
+    uses: ./.github/workflows/reusable.yaml
+    with:
+      version: x@${dig}
+EOF
+expect "a compact step's keys are not read from the next job" 1 "${work}/compact" "ci.yaml:7: trufflehog step has no .version."
+
 d=$(tree make "      - run: make")
 # shellcheck disable=SC2016 # written literally into the fixture
 printf 'vuln:\n\tgo run golang.org/x/vuln/cmd/govulncheck@$(V) ./...\n' >"${d}/Makefile"
@@ -222,6 +264,61 @@ d=$(tree thnext "      - uses: trufflesecurity/trufflehog@${sha}
           version: 0.13.12
           checksum: ${uvsum}")
 expect "a step's keys are not read from the next step" 1 "${d}" "trufflehog step has no .version."
+
+mkdir -p "${work}/compactok/.github/workflows"
+cat >"${work}/compactok/.github/workflows/ci.yaml" <<EOF
+name: Fixture
+on: push
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: trufflesecurity/trufflehog@${sha}
+      with:
+        version: 3.100.1@${dig}
+    - name: uv
+      uses: astral-sh/setup-uv@${sha}
+      with:
+        version: 0.13.12
+        checksum: ${uvsum}
+  b:
+    runs-on: ubuntu-latest
+    steps:
+    - uses: actions/checkout@${sha}
+EOF
+expect "compact steps (- uses: and - name: + uses:) with pins pass" 0 "${work}/compactok"
+
+d=$(tree thimage "      - uses: trufflesecurity/trufflehog@${sha}
+        with:
+          image: ghcr.io/trufflesecurity/trufflehog
+          version: 3.100.1@${dig}")
+expect "a trufflehog step's own image input is not an image pin" 0 "${d}"
+
+d=$(tree thimagenext "      - uses: trufflesecurity/trufflehog@${sha}
+        with:
+          version: 3.100.1@${dig}" "    container:
+      image: golang:1.26")
+expect "an image outside the trufflehog step is still checked" 1 "${d}" "image golang:1.26 has no @sha256"
+
+d=$(tree uvcomment "      - uses: astral-sh/setup-uv@${sha}
+        with:
+          version: 0.13.12 # keep in sync with uv.lock
+          checksum: ${uvsum}")
+expect "a setup-uv version with a trailing comment passes" 0 "${d}"
+
+d=$(tree exportimg "      - run: echo")
+# shellcheck disable=SC2016 # written literally into the fixture
+printf '#!/bin/sh\nexport IMG=ghcr.io/x@%s\ndocker run "$IMG"\n' "${dig}" >"${d}/scripts/a.sh"
+expect "docker run of an exported digest-pinned variable passes" 0 "${d}"
+
+d=$(tree quoteduses "      - uses: \"actions/checkout@${sha}\"")
+expect "a quoted SHA-pinned uses: passes" 0 "${d}"
+
+d=$(tree curlallow "      - run: curl -fsS http://localhost:8080/stats # check-pins: allow local test server")
+expect "a curl line with an allow reason passes" 0 "${d}"
+
+d=$(tree curlword "      - run: for tool in go curl jq; do command -v \"\$tool\"; done")
+expect "curl named as a word, not run, passes" 0 "${d}"
 
 mkdir -p "${work}/empty"
 expect "a tree without workflows or scripts passes" 0 "${work}/empty" "ok \(0 workflows, 0 other"

@@ -28,9 +28,14 @@
 # - No `go run|install PKG@VERSION`: put the tool into tools/go.mod, whose
 #   go.sum pins it by hash, and run it with scripts/go-tool.sh. A line whose
 #   version cannot live in go.mod (it comes from a checkout at run time) ends
-#   in `# check-pins: allow <reason>`.
+#   in `# check-pins: allow <reason>`. `go -C DIR` and flags before PKG count.
+# - No `curl` / `wget` unless the line ends in `# check-pins: allow <reason>`:
+#   a download needs its checksum verified, which this script cannot see.
 #
 # Go modules (go.sum) and Python tools (uv.lock) are pinned by hash already.
+#
+# Limitation: a line that names several variables passes when any one of them
+# carries a digest.
 #
 # Usage: scripts/check-pins.sh [ROOT]   (default: the repo root)
 # Checks ROOT/.github/workflows/*.y*ml, ROOT/Makefile and ROOT/scripts/*.sh
@@ -73,21 +78,29 @@ pinned_value() {
   return 1
 }
 
-# step_with FILE LINE KEY : prints the value of KEY in the step that starts at
-# LINE (its `uses:` line), up to the next step or job.
+# step_with FILE LINE KEY [WHAT] : prints the value of KEY (or, with WHAT=line,
+# its line number) in the step whose `uses:` is on LINE. Works for `- uses:`
+# and for `- name:` followed by `uses:`, with steps indented under `steps:` or
+# at its indent. The step ends at a non-blank line indented less than the
+# `uses:` line (the next job, or `steps:`'s siblings) or at a `- ` item indented
+# no deeper than it (the next step).
 step_with() {
-  awk -v start="$2" -v key="$3" '
+  awk -v start="$2" -v key="$3" -v what="${4:-value}" '
     NR == start { match($0, /^ */); indent = RLENGTH; next }
     NR > start {
       match($0, /^ */)
       if ($0 ~ /^ *- / && RLENGTH <= indent) exit
-      if ($0 ~ /[^ ]/ && RLENGTH < indent - 2) exit
-      if ($0 ~ "^ *" key ":") { sub("^ *" key ": *", ""); sub(/ +#.*$/, ""); print; exit }
+      if ($0 ~ /[^ ]/ && RLENGTH < indent) exit
+      if ($0 ~ "^ *" key ":") {
+        if (what == "line") { print NR; exit }
+        sub("^ *" key ": *", ""); sub(/ +#.*$/, ""); print; exit
+      }
     }' "$1"
 }
 
 for f in ${workflows[@]+"${workflows[@]}"}; do
   rel="${f#"${root}"/}"
+  skip_images=" "
   while IFS= read -r entry; do
     n=${entry%%:*} line=${entry#*:}
     ref=$(sed -E 's/^[[:space:]]*-?[[:space:]]*uses:[[:space:]]*//; s/[[:space:]]+#.*$//; s/^["'\'']//; s/["'\'']$//' <<<"${line}")
@@ -100,6 +113,10 @@ for f in ${workflows[@]+"${workflows[@]}"}; do
 
     case "${ref}" in
     trufflesecurity/trufflehog@*)
+      # The action appends `:${version}` to its own `image` input, so no digest
+      # can go there; the `version` check below covers it.
+      img=$(step_with "${f}" "${n}" image line)
+      [[ -n "${img}" ]] && skip_images="${skip_images} ${img} "
       v=$(step_with "${f}" "${n}" version)
       if [[ -z "${v}" ]]; then
         report "${rel}:${n}: trufflehog step has no \`version\`, so it runs the latest image"
@@ -123,6 +140,7 @@ for f in ${workflows[@]+"${workflows[@]}"}; do
     n=${entry%%:*} line=${entry#*:}
     v=$(sed -E 's/^[[:space:]]*(image|container):[[:space:]]*//; s/[[:space:]]+#.*$//' <<<"${line}")
     [[ -z "${v}" ]] && continue # `container:` followed by a mapping
+    [[ "${skip_images}" == *" ${n} "* ]] && continue
     pinned_value "${f}" "${v}" || report "${rel}:${n}: image ${v} has no @sha256 digest"
   done < <(grep -nE '^[[:space:]]*(image|container):' "${f}" || true)
 done
@@ -137,7 +155,13 @@ for f in ${workflows[@]+"${workflows[@]}"} ${others[@]+"${others[@]}"}; do
   while IFS= read -r entry; do
     n=${entry%%:*} line=${entry#*:}
     report "${rel}:${n}: \`go run/install PKG@VERSION\` is pinned by version only; add the tool to tools/go.mod and run it with scripts/go-tool.sh"
-  done < <(grep -nE '(^|[^[:alnum:]_])go[[:space:]]+(run|install)[[:space:]]+[^[:space:]]*@' "${f}" |
+  done < <(grep -nE '(^|[^[:alnum:]_])go([[:space:]]+-C(=|[[:space:]]+)[^[:space:]]+)?[[:space:]]+(run|install)([[:space:]]+-[^[:space:]]+)*[[:space:]]+[^-[:space:]][^[:space:]]*@' "${f}" |
+    grep -vE '^[0-9]+:[[:space:]]*#|# check-pins: allow [^[:space:]]' || true)
+
+  while IFS= read -r entry; do
+    n=${entry%%:*} line=${entry#*:}
+    report "${rel}:${n}: \`curl\`/\`wget\` cannot be checked for a pin; verify what it downloads by checksum (or say why nothing needs it) and end the line with \`# check-pins: allow <reason>\`"
+  done < <(grep -nE '(^|[^[:alnum:]_./-])(curl|wget)[[:space:]]+(-|["'\'']|\$|[a-z]+://)' "${f}" |
     grep -vE '^[0-9]+:[[:space:]]*#|# check-pins: allow [^[:space:]]' || true)
 done
 

@@ -155,8 +155,13 @@ and Go tools from `tools/go.mod` (`scripts/go-tool.sh`). Add a new tool the same
 as a remote hook repo or a binary from `PATH`. `scripts/install-dev-tools_test.sh` enforces this.
 GitHub Actions are pinned to commit SHAs with a `# vX.Y.Z` comment, and `zizmor` rejects tag pins.
 Pin every other dependency by hash as well: a container image by `@sha256:` digest, a Go tool in
-`tools/go.mod` (not `go run pkg@version`), a downloaded binary by its checksum.
-`scripts/check-pins.sh` fails CI otherwise.
+`tools/go.mod` (not `go run pkg@version`), a downloaded binary by its checksum. `scripts/check-pins.sh`
+fails CI on an action without a SHA, an image without a digest, a setup-uv step without `version` and
+`checksum`, and a `go run|install PKG@VERSION`. It cannot verify a `curl`/`wget` download, so it
+fails on every such line in workflows, the `Makefile` and scripts unless the line ends in
+`# check-pins: allow <reason>`: verify the checksum of anything you download, then give the reason.
+The Go toolchains, the contrib checkout and the collector builder are chosen at run time (README ->
+"Automated updates").
 
 ## Tests
 

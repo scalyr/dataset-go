@@ -293,7 +293,7 @@ run_one() {
   local stats received=0 failed_req=0 down=false outage_end=0 deadline=$(($(now) + E2E_TIMEOUT_S))
   [[ "${scenario}" == outage ]] && down=true
   while :; do
-    stats="$(curl -fsS "${url}/stats" 2>/dev/null || true)"
+    stats="$(curl -fsS "${url}/stats" 2>/dev/null || true)" # check-pins: allow local dummy server
     received="$(stat events "${stats}")"
     received="${received:-0}"
     failed_req="$(stat failures "${stats}")"
@@ -303,7 +303,7 @@ run_one() {
         outage_end=$(($(now) + E2E_OUTAGE_S))
         echo "${name}: first request failed, the server recovers in ${E2E_OUTAGE_S}s"
       elif [[ ${outage_end} -gt 0 && $(now) -ge ${outage_end} ]]; then
-        curl -fsS "${url}/params?http_code=200" >/dev/null
+        curl -fsS "${url}/params?http_code=200" >/dev/null # check-pins: allow local dummy server
         down=false
         echo "${name}: outage ended after ${failed_req} failed requests"
       fi
@@ -357,7 +357,7 @@ run_one() {
     echo "${name}: the collector did not stop within 90s"
   fi
   wait "${col_pid}" || col_rc=$?
-  stats="$(curl -fsS "${url}/stats" 2>/dev/null || true)"
+  stats="$(curl -fsS "${url}/stats" 2>/dev/null || true)" # check-pins: allow local dummy server
   kill -TERM "${server_pid}" 2>/dev/null || true
   wait "${server_pid}" 2>/dev/null || true
   # All of this run's processes are reaped: their PIDs may be reused, so the
