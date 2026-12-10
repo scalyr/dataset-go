@@ -456,6 +456,15 @@ for case in \
     fail "CONTRIB_REF=${ref} fails with '${want}' and runs nothing" "rc=${rc} out=${out} calls=${calls}"
   fi
 done
+# A plain ref reaches git fetch: after --, an option-like ref is not run as one.
+for optdir in "${work}/ref-opt" "${refdir}"; do
+  CONTRIB_REF="--upload-pack=touch ${work}/pwned" run "${tree}" "${optdir}" --checkout-only
+  if [[ ${rc} -ne 0 && "${out}" == *"cannot fetch '--upload-pack="* && ! -e "${work}/pwned" ]]; then
+    pass "an option-like CONTRIB_REF is fetched as a ref, not run ($(basename "${optdir}"))"
+  else
+    fail "an option-like CONTRIB_REF is fetched as a ref, not run ($(basename "${optdir}"))" "rc=${rc} out=${out}"
+  fi
+done
 # A CONTRIB_REPO with a trailing slash or without .git names the same repo.
 for repo in "https://github.com/up/upstream.git/" "https://github.com/up/upstream"; do
   for ref in "https://github.com/up/upstream/pull/7" "someone:fork-branch"; do
