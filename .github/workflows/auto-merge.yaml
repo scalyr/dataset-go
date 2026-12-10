@@ -18,8 +18,12 @@ on:
       - main
     types: [opened, reopened, synchronize]
 
-# Serialize runs per PR, so a Withdraw always runs after an earlier run's
-# Approve and Enable auto-merge, never concurrently with them.
+# Serialize runs per PR, so a Withdraw never runs concurrently with an
+# earlier run's Approve and Enable auto-merge. GitHub keeps one pending run per
+# group, so a newer run can replace a pending Withdraw. That is safe: the newer
+# run either withdraws too (someone else started it) or is for Dependabot's own
+# regenerated commit, and its Approve checks the PR head is still that commit.
+# Re-check this before setting cancel-in-progress: true or widening the group.
 concurrency:
   group: auto-merge-${{ github.event.pull_request.number }}
   cancel-in-progress: false
@@ -48,7 +52,7 @@ jobs:
       # The Approve and Enable conditions are the exact complement of this one,
       # so every run takes one path. zizmor's bot-conditions fix would replace
       # the actor checks with the author check, which reopens that hole.
-      - name: Withdraw approval and auto-merge after a push or re-run by someone else
+      - name: Withdraw approval and auto-merge after a push, reopen or re-run by someone else
         if: github.actor != 'dependabot[bot]' || github.triggering_actor != 'dependabot[bot]'
         run: |
           rc=0
