@@ -52,6 +52,8 @@ EOF
 cat >"${prebuilt}/telemetrygen" <<'EOF'
 #!/usr/bin/env bash
 echo "telemetrygen $*" >>"${CALL_LOG}"
+echo $$ >"${CALL_LOG}.genpid"
+[[ -z "${FAKE_GEN_HANG:-}" ]] || while :; do sleep 0.1; done
 exit "${FAKE_GEN_RC:-0}"
 EOF
 cat >"${prebuilt}/logs-generator" <<'EOF'
@@ -93,11 +95,12 @@ for line in sys.stdin:
               "contrib_ref","contrib_sha","dataset_go_sha"):
         assert k in d, k
     assert d["verdict"] in ("pass", "fail"), d["verdict"]
-    assert isinstance(d["mb_per_s"], float), d["mb_per_s"]' <<<"$1"; }
+    assert isinstance(d["mb_per_s"], (int, float)), d["mb_per_s"]
+    assert isinstance(d["events"], int), d["events"]' <<<"$1"; }
 
 # --- happy path ----------------------------------------------------------------
 FAKE_EVENTS=10 run --input filelog --scenario delivery --events 10
-if [[ ${rc} -eq 0 && "${out}" == *"filelog-delivery: pass: all 10 events delivered once"* &&
+if [[ ${rc} -eq 0 && "${out}" == *"filelog-delivery: pass: the server received exactly 10 events"* &&
   "${calls}" == *"dummy-server -addr 127.0.0.1:0 -status 0"* ]]; then
   pass "filelog delivery passes when the server counted every event"
 else
@@ -132,16 +135,18 @@ else
   fail "a single event makes a single file" "rc=${rc} calls=${calls}"
 fi
 
-# --- happy: otlp splits the events over 4 workers and sends the remainder ---
-FAKE_EVENTS=10 run --input otlp --scenario delivery --events 10
-gen=$(grep '^telemetrygen' <<<"${calls}")
-if [[ ${rc} -eq 0 && "$(wc -l <<<"${gen}" | tr -d ' ')" == 2 && "${gen}" == *"--workers 4 --logs 2"* &&
-  "${gen}" == *"--workers 1 --logs 2"* && "${gen}" == *"--rate 0"* && "${gen}" == *"--timeout 121s"* &&
-  "${calls}" == *"config-otlp.yaml"* ]]; then
-  pass "otlp runs telemetrygen with 4 workers, the remainder, --rate 0 and a timeout longer than the outage"
-else
-  fail "otlp runs telemetrygen with 4 workers, the remainder, --rate 0 and a timeout longer than the outage" "rc=${rc} gen=${gen}"
-fi
+# --- happy: otlp runs one telemetrygen with the most workers (up to 4) that divide N ---
+for n_w in "12 4 3" "9 3 3" "7 1 7"; do
+  read -r n w per <<<"${n_w}"
+  FAKE_EVENTS=${n} run --input otlp --scenario delivery --events "${n}"
+  gen=$(grep '^telemetrygen' <<<"${calls}")
+  if [[ ${rc} -eq 0 && "$(wc -l <<<"${gen}" | tr -d ' ')" == 1 && "${gen}" == *"--workers ${w} --logs ${per}"* &&
+    "${gen}" == *"--rate 0"* && "${gen}" == *"--timeout 121s"* && "${calls}" == *"config-otlp.yaml"* ]]; then
+    pass "otlp sends ${n} events as ${w} workers x ${per}, --rate 0, a timeout longer than the outage"
+  else
+    fail "otlp sends ${n} events as ${w} workers x ${per}, --rate 0, a timeout longer than the outage" "rc=${rc} gen=${gen}"
+  fi
+done
 
 # --- sad: fewer or more events than sent fail the run, with the difference ---
 FAKE_EVENTS=9 run --input filelog --scenario delivery --events 10
@@ -184,6 +189,18 @@ else
   fail "a failing telemetrygen fails the run without waiting for the timeout" "rc=${rc} took=${took}s out=${out}"
 fi
 
+# --- sad: a telemetrygen still sending at the timeout is stopped, and the run fails as lost ---
+rm -f "${work}/calls.log.genpid"
+FAKE_EVENTS=0 FAKE_GEN_HANG=1 E2E_TIMEOUT_S=1 run --input otlp --scenario delivery --events 10
+genpid=$(cat "${work}/calls.log.genpid" 2>/dev/null)
+if [[ ${rc} -ne 0 && "${out}" == *"lost 10 events"* && "${out}" != *"telemetrygen exited"* && -n "${genpid}" ]] &&
+  ! kill -0 "${genpid}" 2>/dev/null; then
+  pass "a telemetrygen left running at the timeout is killed and the run is reported as lost"
+else
+  fail "a telemetrygen left running at the timeout is killed and the run is reported as lost" "rc=${rc} pid=${genpid} out=${out}"
+  [[ -z "${genpid}" ]] || kill "${genpid}" 2>/dev/null
+fi
+
 # --- sad: timeout, early collector exit, and a failed shutdown ---
 FAKE_EVENTS=0 E2E_TIMEOUT_S=1 run --input filelog --scenario delivery --events 10
 if [[ ${rc} -ne 0 && "${out}" == *"timed out after 1s"* && "${out}" == *"lost 10 events"* ]]; then
@@ -210,6 +227,14 @@ if [[ ${rc} -ne 0 && "$(wc -l <<<"${results}" | tr -d ' ')" == 4 && "${out}" == 
   pass "the default runs both inputs and both scenarios, each attempted"
 else
   fail "the default runs both inputs and both scenarios, each attempted" "rc=${rc} results=${results}"
+fi
+
+# --- conformance: a ref with quotes and backslashes still gives valid JSON ---
+FAKE_EVENTS=1 CONTRIB_REF='feat/"x"\y' run --input filelog --scenario delivery --events 1
+if [[ ${rc} -eq 0 ]] && json_ok "${results}" && [[ "${results}" == *'feat/\"x\"\\y'* ]]; then
+  pass "a contrib ref with quotes and backslashes is escaped in the JSON"
+else
+  fail "a contrib ref with quotes and backslashes is escaped in the JSON" "results=${results}"
 fi
 
 # --- sad: invalid arguments and settings are rejected ---

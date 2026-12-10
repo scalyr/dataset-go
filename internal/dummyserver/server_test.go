@@ -218,6 +218,18 @@ func TestErrorResponseCountsNoEvents(t *testing.T) {
 	assert.Equal(t, uint64(2), st.Requests)
 }
 
+// A 200 whose body reports an error is retried by the client as well.
+func TestErrorAPIStatusCountsNoEvents(t *testing.T) {
+	s, ts := start(t, dummyserver.WithDecode(true), dummyserver.WithAPIStatus("error/server/backoff", "slow down"))
+	resp, parsed := post(t, ts.URL+"/api/addEvents", addEventsBody(t, 3), true)
+	assert.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "error/server/backoff", parsed.Status)
+	st := s.Stats()
+	assert.Zero(t, st.Events)
+	assert.Zero(t, st.BytesRaw)
+	assert.Equal(t, uint64(1), st.Failures)
+}
+
 func TestRetryAfterIsRoundedUp(t *testing.T) {
 	_, ts := start(t, dummyserver.WithHTTPStatus(http.StatusServiceUnavailable), dummyserver.WithRetryAfter(500*time.Millisecond))
 	resp, _ := post(t, ts.URL+"/api/addEvents", addEventsBody(t, 1), true)

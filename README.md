@@ -173,8 +173,8 @@ downloads it.
 The check is not required for merging: contrib `main` can break for reasons
 unrelated to this library, and that would block Dependabot auto-merge.
 
-`CONTRIB_REF` (default `main`) may be a branch, tag, commit SHA, `pull/<N>/head`
-or just a pull request number. A pull request from a fork is fetched from the
+`CONTRIB_REF` (default `main`) may be a branch, tag, full 40-character commit
+SHA, `pull/<N>/head` or just a pull request number. A pull request from a fork is fetched from the
 upstream repository, so the fork's URL is not needed.
 
 ### End to end through a collector
@@ -183,8 +183,9 @@ upstream repository, so the fork's URL is not needed.
 builds a real collector with the
 [OpenTelemetry Collector Builder](https://opentelemetry.io/docs/collector/custom-collector/)
 from the contrib checkout above (with its patches) and this checkout `replace`d
-in, and checks that it delivers every log to
-[`examples/dummy-server`](examples/dummy-server) exactly once. Component and
+in, and checks that [`examples/dummy-server`](examples/dummy-server) receives
+exactly as many logs as were sent (a count: it would miss k lost logs offset by
+k duplicated ones). Component and
 builder versions come from the contrib checkout, so nothing here needs bumping.
 It runs four times: the logs come either from
 [`examples/logs-generator`](examples/logs-generator) files tailed by the

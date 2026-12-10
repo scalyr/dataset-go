@@ -26,7 +26,7 @@
 #                   EVERY RUN DISCARDS ALL LOCAL CHANGES IN IT. Do not point it at your own clone;
 #                   the script refuses a directory whose origin is not CONTRIB_REPO.
 #   CONTRIB_REPO  - contrib clone URL (default the upstream GitHub repo)
-#   CONTRIB_REF   - what to test against (default main): a branch, tag or commit SHA,
+#   CONTRIB_REF   - what to test against (default main): a branch, tag, full commit SHA,
 #                   `pull/<N>/head`, or just the pull request number <N>. A pull request
 #                   from a fork is fetched from CONTRIB_REPO, so the fork needs no URL.
 #   CONTRIB_TARGETS - contrib make targets run, in order, in the exporter directory after

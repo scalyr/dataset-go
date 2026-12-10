@@ -23,6 +23,7 @@ on:
       - examples/dummy-server/**
       - examples/logs-generator/**
       - internal/dummyserver/**
+      - scripts/otel-contrib-patches/**
   workflow_dispatch:
     inputs:
       dataset_go_ref:
@@ -45,15 +46,19 @@ on:
 permissions:
   contents: read
 
+# A newer push cancels a PR's self-test; manual runs never cancel each other,
+# as two of them from one branch usually test different contrib refs.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 jobs:
   collector-e2e:
     name: Collector end to end
     runs-on: ubuntu-latest
-    # Most of it is building the collector; each of the four runs takes seconds.
+    # Building the collector takes up to ~15 min; a passing run takes seconds.
+    # E2E_TIMEOUT_S bounds a failing one, so that four failing runs (each plus
+    # up to 90s of shutdown) still leave time for the summary and the logs.
     timeout-minutes: 45
     env:
       # contrib's go.mod decides the Go version; auto downloads it if newer.
@@ -62,6 +67,7 @@ jobs:
       CONTRIB_REF: ${{ inputs.contrib_ref }}
       DATASET_GO_REF: ${{ inputs.dataset_go_ref }}
       EVENTS: ${{ inputs.events }}
+      E2E_TIMEOUT_S: '300'
     steps:
       # Not in the job's env: the runner context is not available there.
       - name: Set paths
@@ -115,7 +121,7 @@ jobs:
         # Inputs are empty on pull_request.
         run: E2E_PREBUILT="${E2E_OUT}/bin" ./scripts/run-collector-e2e.sh --events "${EVENTS:-200000}"
       - name: Summary
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         run: |
           results="${E2E_OUT}/results.jsonl"
           {
@@ -134,7 +140,7 @@ jobs:
             fi
           } >>"${GITHUB_STEP_SUMMARY}"
       - name: Upload results and logs
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: collector-e2e
@@ -142,4 +148,5 @@ jobs:
             ${{ env.E2E_OUT }}
             !${{ env.E2E_OUT }}/bin
             !${{ env.E2E_OUT }}/otelcol
+            !${{ env.E2E_OUT }}/*/input-*.log
           if-no-files-found: warn

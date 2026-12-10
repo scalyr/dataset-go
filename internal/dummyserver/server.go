@@ -80,8 +80,8 @@ func WithAPIStatus(status, message string) Option {
 
 // Stats are the counters the server keeps. Events and BytesRaw are only
 // counted when Decode is on, and only for accepted (success) requests.
-// Failures counts rejected bodies and the error responses that HTTPStatus
-// asks for.
+// Failures counts rejected bodies and the error responses that HTTPStatus or
+// a non-success APIStatus asks for.
 type Stats struct {
 	Requests        uint64 `json:"requests"`
 	Failures        uint64 `json:"failures"`
@@ -234,7 +234,10 @@ func (s *Server) addEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	// Counted only once the request is accepted: the client resends a rejected
 	// one, so its events would otherwise be counted again on every retry.
-	if settings.Decode {
+	// A body status other than success is an error the client retries too.
+	if settings.APIStatus != "" && settings.APIStatus != "success" {
+		s.failures.Add(1)
+	} else if settings.Decode {
 		s.bytesRaw.Add(charged)
 		s.events.Add(events)
 	}

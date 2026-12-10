@@ -3,8 +3,8 @@
 # End-to-end test of a real OpenTelemetry Collector with contrib's
 # `datasetexporter`: builds a collector from a contrib checkout (any branch, SHA
 # or pull request) with a dataset-go checkout `replace`d in, sends it logs, and
-# checks that the fake DataSet server (examples/dummy-server) received every
-# one of them, exactly once.
+# checks that the fake DataSet server (examples/dummy-server) received exactly
+# as many events as were sent.
 #
 # Usage: scripts/run-collector-e2e.sh [--build-only] [--input filelog|otlp]
 #                                     [--scenario delivery|outage] [--events N]
@@ -18,9 +18,10 @@
 #                            first failed request, then recovers
 #   --events     - logs sent per run (default 200000)
 #
-# A run passes when the server counted exactly N events (fewer: lost, more:
-# delivered twice), the collector shut down cleanly and, for outage, the server
-# did fail requests. Every run is attempted; the script fails if any failed.
+# A run passes when the server counted exactly N events in total (fewer: lost,
+# more: delivered twice), the collector shut down cleanly and, for outage, the
+# server did fail requests. It counts, it does not identify events: k lost and
+# k duplicated events would cancel out. Every run is attempted; the script fails if any failed.
 # Each run appends one JSON line to ${E2E_OUT}/results.jsonl (events, requests,
 # failures, bytes, seconds, events_per_s, mb_per_s, contrib and dataset-go SHAs).
 #
@@ -143,6 +144,7 @@ else
   (cd "${root}/examples/dummy-server" && go build -o "${bin}/dummy-server" .)
   (cd "${root}/examples/logs-generator" && go build -o "${bin}/logs-generator" .)
 fi
+command -v jq >/dev/null || die "jq is needed to write the results"
 for b in otelcol-e2e telemetrygen dummy-server logs-generator; do
   [[ -x "${bin}/${b}" ]] || die "${bin}/${b} is missing or not executable"
 done
@@ -230,18 +232,14 @@ run_one() {
     # listens. --rate 0: as fast as possible (the default is 1 log per second).
     # --timeout: one export may wait out the whole outage (the default is 10s,
     # after which telemetrygen exits and the rest of its logs is never sent).
+    # One process, started directly, so that gen_pid is telemetrygen itself and
+    # a kill stops it: a leftover one would send into the next run's collector.
+    # --logs is per worker, so the largest worker count up to 4 that divides N.
     local workers=4
-    [[ ${events} -lt ${workers} ]] && workers=1
-    local per_worker=$((events / workers)) rest=$((events - events / workers * workers))
-    local gen_args=(logs --otlp-insecure --otlp-endpoint "${E2E_OTLP_ENDPOINT}" --rate 0
-      --timeout "$((E2E_OUTAGE_S + 120))s")
-    (
-      "${bin}/telemetrygen" "${gen_args[@]}" --workers "${workers}" --logs "${per_worker}"
-      # The remainder, if events is not a multiple of workers.
-      if [[ ${rest} -gt 0 ]]; then
-        "${bin}/telemetrygen" "${gen_args[@]}" --workers 1 --logs "${rest}"
-      fi
-    ) >"${dir}/telemetrygen.log" 2>&1 &
+    while [[ $((events % workers)) -ne 0 ]]; do workers=$((workers - 1)); done
+    "${bin}/telemetrygen" logs --otlp-insecure --otlp-endpoint "${E2E_OTLP_ENDPOINT}" --rate 0 \
+      --timeout "$((E2E_OUTAGE_S + 120))s" --workers "${workers}" --logs "$((events / workers))" \
+      >"${dir}/telemetrygen.log" 2>&1 &
     gen_pid=$!
     pids+=("${gen_pid}")
   fi
@@ -283,13 +281,27 @@ run_one() {
   if [[ -n "${gen_pid}" ]]; then
     # Everything arrived: telemetrygen is only exiting, let it. Otherwise the
     # run failed already, so stop it.
-    [[ ${received} -ge ${events} ]] || kill "${gen_pid}" 2>/dev/null || true
-    wait "${gen_pid}" || gen_rc=$?
+    # run failed already, so stop it, and report why it failed, not the kill.
+    if [[ ${received} -ge ${events} ]]; then
+      wait "${gen_pid}" || gen_rc=$?
+    else
+      kill "${gen_pid}" 2>/dev/null || true
+      wait "${gen_pid}" 2>/dev/null || true
+    fi
   fi
 
   # Shut the collector down and count again: a late retry would show up here.
-  local col_rc=0
+  # Bounded: the exporter may wait retry_shutdown_timeout (60s) for buffers.
+  local col_rc=0 _
   kill -TERM "${col_pid}" 2>/dev/null || true
+  for _ in $(seq 900); do
+    kill -0 "${col_pid}" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "${col_pid}" 2>/dev/null; then
+    kill -KILL "${col_pid}" 2>/dev/null || true
+    echo "${name}: the collector did not stop within 90s"
+  fi
   wait "${col_pid}" || col_rc=$?
   stats="$(curl -fsS "${url}/stats" 2>/dev/null || true)"
   kill -TERM "${server_pid}" 2>/dev/null || true
@@ -304,7 +316,7 @@ run_one() {
   received="${received:-0}" requests="${requests:-0}" failures="${failures:-0}"
   bytes_raw="${bytes_raw:-0}" bytes_comp="${bytes_comp:-0}"
 
-  local verdict=pass reason="all ${events} events delivered once"
+  local verdict=pass reason="the server received exactly ${events} events"
   if [[ ${gen_rc} -ne 0 ]]; then
     verdict=fail reason="telemetrygen exited with ${gen_rc}"
   elif [[ ${received} -lt ${events} ]]; then
@@ -317,12 +329,17 @@ run_one() {
     verdict=fail reason="the collector exited with ${col_rc} on shutdown"
   fi
 
-  printf '{"input":"%s","scenario":"%s","verdict":"%s","reason":"%s","events_expected":%d,"events":%d,"requests":%d,"failures":%d,"bytes_raw":%d,"bytes_compressed":%d,"seconds":%d,"events_per_s":%d,"mb_per_s":%s,"contrib_repo":"%s","contrib_ref":"%s","contrib_sha":"%s","dataset_go_sha":"%s"}\n' \
-    "${input}" "${scenario}" "${verdict}" "${reason}" "${events}" "${received}" "${requests}" "${failures}" \
-    "${bytes_raw}" "${bytes_comp}" "${seconds}" $((received / seconds)) \
-    "$(LC_ALL=C awk -v b="${bytes_raw}" -v s="${seconds}" 'BEGIN { printf "%.2f", b / s / 1048576 }')" \
-    "${CONTRIB_REPO:-https://github.com/open-telemetry/opentelemetry-collector-contrib.git}" "${CONTRIB_REF:-main}" \
-    "${contrib_sha}" "${dataset_go_sha}" >>"${E2E_OUT}/results.jsonl"
+  # jq, not printf: refs and reasons are user input and must be escaped.
+  jq -nc --arg input "${input}" --arg scenario "${scenario}" --arg verdict "${verdict}" --arg reason "${reason}" \
+    --argjson events_expected "${events}" --argjson events "${received}" --argjson requests "${requests}" \
+    --argjson failures "${failures}" --argjson bytes_raw "${bytes_raw}" --argjson bytes_compressed "${bytes_comp}" \
+    --argjson seconds "${seconds}" \
+    --arg contrib_repo "${CONTRIB_REPO:-https://github.com/open-telemetry/opentelemetry-collector-contrib.git}" \
+    --arg contrib_ref "${CONTRIB_REF:-main}" --arg contrib_sha "${contrib_sha}" --arg dataset_go_sha "${dataset_go_sha}" \
+    '{$input, $scenario, $verdict, $reason, $events_expected, $events, $requests, $failures, $bytes_raw,
+      $bytes_compressed, $seconds, events_per_s: ($events / $seconds | floor),
+      mb_per_s: ($bytes_raw / $seconds / 1048576 * 100 | round / 100),
+      $contrib_repo, $contrib_ref, $contrib_sha, $dataset_go_sha}' >>"${E2E_OUT}/results.jsonl"
   echo "${name}: ${verdict}: ${reason} (${received}/${events} events, ${failures} failed requests, ${seconds}s)"
   [[ "${verdict}" == pass ]]
 }
