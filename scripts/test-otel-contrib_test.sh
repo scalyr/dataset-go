@@ -379,6 +379,111 @@ else
   fail "a failed fresh fetch is cleaned up and the next run with the right repo clones" "rc1=${rc1} left=${left} out1=${out1} rc=${rc} out=${out}"
 fi
 
+# --- edge: CONTRIB_REF may be a pull request URL or a fork's <owner>:<branch> ---
+# GitHub URLs, rewritten by git to bare repos under ${work}/gh: upstream is
+# up/upstream, and the fork someone/upstream has the branch fork-branch.
+gh="${work}/gh"
+mkdir -p "${gh}/up" "${gh}/someone"
+git clone --quiet --mirror "${upstream}" "${gh}/up/upstream.git"
+git init --quiet --bare "${gh}/someone/upstream.git"
+git -C "${seed}" push --quiet "${gh}/someone/upstream.git" fork-branch
+gh_run() {
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://${gh}/.insteadOf" GIT_CONFIG_VALUE_0="https://github.com/" \
+    CONTRIB_REPO="https://github.com/up/upstream.git" run "$@"
+}
+ghdir="${work}/ref-gh"
+n=0
+for ref in "https://github.com/up/upstream/pull/7" "https://github.com/up/upstream/pull/7/files" \
+  "https://github.com/up/upstream/pull/7#issuecomment-1" "https://github.com/up/upstream/pull/7?w=1" \
+  "https://github.com/Up/Upstream/pull/7" "someone:fork-branch"; do
+  # Numbered: names from the refs collide on a case-insensitive file system.
+  n=$((n + 1))
+  fresh="${work}/ref-gh-${n}"
+  CONTRIB_REF="${ref}" gh_run "${tree}" "${fresh}" --checkout-only
+  rc1=${rc} out1=${out}
+  head1=$(head_of "${fresh}" 2>/dev/null)
+  CONTRIB_REF="${ref}" gh_run "${tree}" "${ghdir}" --checkout-only
+  if [[ ${rc1} -eq 0 && "${head1}" == "${pr_sha}" && ${rc} -eq 0 && "$(head_of "${ghdir}")" == "${pr_sha}" ]]; then
+    pass "CONTRIB_REF=${ref} is checked out in a fresh and in a reused clone"
+  else
+    fail "CONTRIB_REF=${ref} is checked out in a fresh and in a reused clone" "rc1=${rc1} out1=${out1} head1=${head1} rc=${rc} out=${out}"
+  fi
+done
+# The fork is fetched from, not made the origin: the clone stays reusable for
+# upstream refs, and the output names the fork it came from.
+origin=$(git -C "${ghdir}" config --get remote.origin.url)
+if [[ "${origin}" == "https://github.com/up/upstream.git" &&
+  "${out}" == *"https://github.com/someone/upstream.git fork-branch ${pr_sha}"* ]]; then
+  pass "an <owner>:<branch> ref is fetched from the fork, and origin stays CONTRIB_REPO"
+else
+  fail "an <owner>:<branch> ref is fetched from the fork, and origin stays CONTRIB_REPO" "origin=${origin} out=${out}"
+fi
+CONTRIB_REF=main gh_run "${tree}" "${ghdir}" --checkout-only
+if [[ ${rc} -eq 0 && "$(head_of "${ghdir}")" == "$(git -C "${upstream}" rev-parse main)" ]]; then
+  pass "a clone used for a fork's branch is reused for upstream main"
+else
+  fail "a clone used for a fork's branch is reused for upstream main" "rc=${rc} out=${out}"
+fi
+# An ssh CONTRIB_REPO gets the fork owner in the same place.
+CONTRIB_REF=someone:fork-branch CONTRIB_REPO="git@contrib.invalid:up/upstream.git" run "${tree}" "${work}/ref-ssh" --checkout-only
+if [[ ${rc} -ne 0 && "${out}" == *"from git@contrib.invalid:someone/upstream.git"* ]]; then
+  pass "an <owner>:<branch> ref with an ssh CONTRIB_REPO is fetched from git@host:<owner>/<repo>"
+else
+  fail "an <owner>:<branch> ref with an ssh CONTRIB_REPO is fetched from git@host:<owner>/<repo>" "rc=${rc} out=${out}"
+fi
+
+# --- sad: a malformed or mismatched ref fails loudly and runs nothing ---
+for case in \
+  "https://github.com/other/upstream/pull/7|a pull request of other/upstream, not of CONTRIB_REPO" \
+  "https://github.com/up/upstream-fork/pull/7|a pull request of up/upstream-fork, not of CONTRIB_REPO" \
+  "someone:a:b|neither a ref nor <owner>:<branch>" \
+  ":fork-branch|neither a ref nor <owner>:<branch>" \
+  "someone:|neither a ref nor <owner>:<branch>" \
+  "-x:fork-branch|neither a ref nor <owner>:<branch>" \
+  "someone:--upload-pack=touch-pwned|neither a ref nor <owner>:<branch>" \
+  "someone:/fork-branch|neither a ref nor <owner>:<branch>" \
+  "http://github.com/up/upstream/pull/7|is a URL but not https://github.com/<owner>/<repo>/pull/<N>" \
+  "https://ghe.example.com/up/upstream/pull/7|is a URL but not https://github.com/<owner>/<repo>/pull/<N>" \
+  "https://github.com/up/upstream/issues/7|is a URL but not https://github.com/<owner>/<repo>/pull/<N>" \
+  "nobody:fork-branch|cannot fetch 'fork-branch' from https://github.com/nobody/upstream.git" \
+  "someone:no-such-branch|cannot fetch 'no-such-branch' from https://github.com/someone/upstream.git"; do
+  ref="${case%%|*}" want="${case#*|}"
+  bad="${work}/ref-bad-${ref//[\/:]/-}"
+  CONTRIB_REF="${ref}" gh_run "${tree}" "${bad}"
+  if [[ ${rc} -ne 0 && "${out}" == *"${want}"* && -z "${calls}" && ! -e "${bad}/.git" ]]; then
+    pass "CONTRIB_REF=${ref} fails with '${want}' and runs nothing"
+  else
+    fail "CONTRIB_REF=${ref} fails with '${want}' and runs nothing" "rc=${rc} out=${out} calls=${calls}"
+  fi
+done
+# A plain ref reaches git fetch: after --, an option-like ref is not run as one.
+for optdir in "${work}/ref-opt" "${refdir}"; do
+  CONTRIB_REF="--upload-pack=touch ${work}/pwned" run "${tree}" "${optdir}" --checkout-only
+  if [[ ${rc} -ne 0 && "${out}" == *"cannot fetch '--upload-pack="* && ! -e "${work}/pwned" ]]; then
+    pass "an option-like CONTRIB_REF is fetched as a ref, not run ($(basename "${optdir}"))"
+  else
+    fail "an option-like CONTRIB_REF is fetched as a ref, not run ($(basename "${optdir}"))" "rc=${rc} out=${out}"
+  fi
+done
+# A CONTRIB_REPO with a trailing slash or without .git names the same repo.
+for repo in "https://github.com/up/upstream.git/" "https://github.com/up/upstream"; do
+  for ref in "https://github.com/up/upstream/pull/7" "someone:fork-branch"; do
+    CONTRIB_REF="${ref}" CONTRIB_REPO="${repo}" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://${gh}/.insteadOf" \
+      GIT_CONFIG_VALUE_0="https://github.com/" run "${tree}" "${work}/ref-repo-${repo//[\/:]/-}-${ref//[\/:]/-}" --checkout-only
+    if [[ ${rc} -eq 0 && "${out}" == *"${pr_sha}"* ]]; then
+      pass "CONTRIB_REF=${ref} works with CONTRIB_REPO=${repo}"
+    else
+      fail "CONTRIB_REF=${ref} works with CONTRIB_REPO=${repo}" "rc=${rc} out=${out}"
+    fi
+  done
+done
+CONTRIB_REF=someone:fork-branch CONTRIB_REPO=upstream run "${tree}" "${work}/ref-noowner"
+if [[ ${rc} -ne 0 && "${out}" == *"has no <owner>/<repo> to put the fork owner someone in"* ]]; then
+  pass "an <owner>:<branch> ref with a CONTRIB_REPO lacking <owner>/<repo> fails loudly"
+else
+  fail "an <owner>:<branch> ref with a CONTRIB_REPO lacking <owner>/<repo> fails loudly" "rc=${rc} out=${out}"
+fi
+
 # --- sad: a go.mod without a module line is rejected ---
 bad=$(new_tree no-module)
 echo "go 1.24" >"${bad}/go.mod"

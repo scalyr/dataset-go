@@ -174,8 +174,9 @@ The check is not required for merging: contrib `main` can break for reasons
 unrelated to this library, and that would block Dependabot auto-merge.
 
 `CONTRIB_REF` (default `main`) may be a branch, tag, full 40-character commit
-SHA, `pull/<N>/head` or just a pull request number. A pull request from a fork is fetched from the
-upstream repository, so the fork's URL is not needed.
+SHA, `pull/<N>/head`, a pull request number or URL, or a fork's branch as `<owner>:<branch>` (the
+head label a pull request page shows; fetched from `<owner>`'s fork of the same repository name). A
+pull request from a fork is fetched from the upstream repository, so the fork's URL is not needed.
 
 ### End to end through a collector
 
@@ -201,8 +202,10 @@ demand, for a contrib change or a dataset-go branch (and, against contrib
 `main`, on PRs that change the e2e itself):
 
 ```bash
-# contrib pull request 53714 against dataset-go main
+# contrib pull request 53714 against dataset-go main (its URL works too)
 gh workflow run collector-e2e.yaml -f contrib_ref=53714
+# a branch of a contrib fork, before or without a pull request
+gh workflow run collector-e2e.yaml -f contrib_ref=some-user:some-branch
 # a dataset-go branch against contrib main
 gh workflow run collector-e2e.yaml -f dataset_go_ref=my-branch
 ```
