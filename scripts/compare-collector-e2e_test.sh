@@ -172,6 +172,22 @@ else
   fail "a run on one side only has dashes for the other" "rc=${rc} out=${out}"
 fi
 
+# --- edge: one request more is timing, not a change; two are named ---
+# As seen in an A/A run: main at 6 requests in all five runs, the other at 7, 7, 7, 6, 6.
+for i in 1 2 3 4 5; do line otlp delivery pass 25000 2000 150000 6; done >"${work}/req-base.jsonl"
+for r in 7 7 7 6 6; do line otlp delivery pass 25000 2000 150000 "${r}"; done >"${work}/req-one.jsonl"
+for r in 8 8 8 8 8; do line otlp delivery pass 25000 2000 150000 "${r}"; done >"${work}/req-two.jsonl"
+compare "${work}/req-base.jsonl" "${work}/req-one.jsonl"
+one=$(row otlp-delivery requests)
+compare "${work}/req-base.jsonl" "${work}/req-two.jsonl"
+two=$(row otlp-delivery requests)
+if [[ "${one}" == "| otlp-delivery | requests | 6 | 7 | +16.7% | 14.3% | 5 / 5 |" &&
+  "${two}" == "| otlp-delivery | requests | 6 | 8 | +33.3% worse | 0% | 5 / 5 |" ]]; then
+  pass "a change of one request is not named, one of two is"
+else
+  fail "a change of one request is not named, one of two is" "one=${one} two=${two}"
+fi
+
 # --- edge: a change that rounds to zero is 0%, never -0% ---
 printf '{"input":"filelog","scenario":"delivery","verdict":"pass","bytes_compressed":3145000}\n' >"${work}/tiny.jsonl"
 compare "${work}/base.jsonl" "${work}/tiny.jsonl"

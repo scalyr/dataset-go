@@ -33,8 +33,10 @@
 # wall-clock events/s, which the shared runner's other load also moves. The
 # outage scenario's time is mostly the outage itself. Each run's time and CPU
 # include the collector's start, the same for both, which damps the relative
-# change of a short run. requests and compressed MB change only when the
-# batching or the payload does.
+# change of a short run. compressed MB changes only with the payload.
+# requests also moves by one with timing (where the buffers happen to be cut),
+# and a count can have no spread on a side by chance (all five runs at 6), so
+# a change of one request is never named.
 
 set -euo pipefail
 
@@ -64,19 +66,20 @@ jq -n -r --slurpfile b "${base}" --slurpfile n "${new}" --arg bl "${base_label}"
     else . * 100 | round / 100 | tostring end;
   def values($rows; $run; $k): [$rows[] | select(.verdict == "pass" and "\(.input)-\(.scenario)" == $run)
     | .[$k] | select(type == "number")];
-  # key, label, scale, whether higher is better
-  [["events_per_s", "events/s", 1, true],
-   ["collector_cpu_ms", "collector CPU s", 0.001, false],
-   ["collector_peak_rss_kb", "collector peak RSS MB", (1 / 1024), false],
-   ["requests", "requests", 1, false],
-   ["bytes_compressed", "compressed MB", (1 / 1048576), false]] as $metrics
+  # key, label, scale, whether higher is better, the smallest change named
+  # (in the unit of the key)
+  [["events_per_s", "events/s", 1, true, 0],
+   ["collector_cpu_ms", "collector CPU s", 0.001, false, 0],
+   ["collector_peak_rss_kb", "collector peak RSS MB", (1 / 1024), false, 0],
+   ["requests", "requests", 1, false, 2],
+   ["bytes_compressed", "compressed MB", (1 / 1048576), false, 0]] as $metrics
   | ([$b[], $n[]] | map("\(.input)-\(.scenario)") | unique) as $runs
   | "| run | metric | \($bl) | \($nl) | change | noise | passing runs |",
     "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
     ($runs[] as $run
       | ([$b[] | select("\(.input)-\(.scenario)" == $run and .verdict == "pass")] | length) as $bc
       | ([$n[] | select("\(.input)-\(.scenario)" == $run and .verdict == "pass")] | length) as $nc
-      | $metrics[] as [$k, $label, $scale, $higher]
+      | $metrics[] as [$k, $label, $scale, $higher, $least]
       | values($b; $run; $k) as $bv | values($n; $run; $k) as $nv
       | select(($bv | length) + ($nv | length) > 0)
       | ($bv | median) as $bm | ($nv | median) as $nm
@@ -86,7 +89,8 @@ jq -n -r --slurpfile b "${base}" --slurpfile n "${new}" --arg bl "${base_label}"
       | (if $d == null then "–"
          elif ($d | r1) == 0 then "0%"
          else (if $d > 0 then "+" else "" end) + ($d | r1 | tostring) + "%"
-           + (if $noise == null or ($bv | length) < 5 or ($nv | length) < 5 or ($d | fabs) <= $noise then ""
+           + (if $noise == null or ($bv | length) < 5 or ($nv | length) < 5 or ($d | fabs) <= $noise
+              or ($nm - $bm | fabs) < $least then ""
               elif ($d > 0) == $higher then " better" else " worse" end) end) as $change
       | "| \($run) | \($label) | \(if $bm == null then null else $bm * $scale end | fmt) | \(if $nm == null then null else $nm * $scale end | fmt) | \($change) | \(if $noise == null then "–" else "\($noise | r1)%" end) | \($bc) / \($nc) |"),
     # A run that never passed has no row above, so name every failure here.
