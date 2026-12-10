@@ -18,6 +18,12 @@ on:
       - main
     types: [opened, reopened, synchronize]
 
+# Serialize runs per PR, so a Withdraw always runs after an earlier run's
+# Approve and Enable auto-merge, never concurrently with them.
+concurrency:
+  group: auto-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
 permissions: {}
 
 jobs:
@@ -34,12 +40,14 @@ jobs:
       HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
       # The author stays dependabot[bot] when someone else pushes to its branch
-      # (including "Update branch"), so who triggered the run decides:
-      # github.triggering_actor is the pusher, or whoever re-ran the workflow
-      # (a re-run keeps github.actor). Someone else's commits get no automated
-      # approval, and an earlier one is withdrawn, so such a PR needs a human
-      # approval and merge. zizmor's bot-conditions fix would replace the
-      # triggering_actor check with the author check, which reopens that hole.
+      # (including "Update branch") or reopens the PR, so who triggered the run
+      # decides: github.actor is the pusher or reopener, and
+      # github.triggering_actor is also whoever re-ran the workflow (a re-run
+      # keeps github.actor). Such a run gets no automated approval, and an
+      # earlier one is withdrawn, so the PR needs a human approval and merge.
+      # The Approve and Enable conditions are the exact complement of this one,
+      # so every run takes one path. zizmor's bot-conditions fix would replace
+      # the actor checks with the author check, which reopens that hole.
       - name: Withdraw approval and auto-merge after a push or re-run by someone else
         if: github.actor != 'dependabot[bot]' || github.triggering_actor != 'dependabot[bot]'
         run: |
@@ -61,7 +69,7 @@ jobs:
       # are pinned to the commit this event is about, so a later push by someone
       # else (or a race with one) is not approved or merged by this run.
       - name: Approve
-        if: github.event.pull_request.user.login == 'dependabot[bot]' && github.triggering_actor == 'dependabot[bot]'  # zizmor: ignore[bot-conditions] see the comment above the first step
+        if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' && github.triggering_actor == 'dependabot[bot]'  # zizmor: ignore[bot-conditions] see the comment above the first step
         run: |
           head=$(gh pr view "${PR_URL}" --json headRefOid --jq .headRefOid)
           if [[ "${head}" != "${HEAD_SHA}" ]]; then
@@ -74,5 +82,5 @@ jobs:
           fi
 
       - name: Enable auto-merge
-        if: github.event.pull_request.user.login == 'dependabot[bot]' && github.triggering_actor == 'dependabot[bot]'  # zizmor: ignore[bot-conditions] see the comment above the first step
+        if: github.event.pull_request.user.login == 'dependabot[bot]' && github.actor == 'dependabot[bot]' && github.triggering_actor == 'dependabot[bot]'  # zizmor: ignore[bot-conditions] see the comment above the first step
         run: gh pr merge "${PR_URL}" --auto --squash --match-head-commit "${HEAD_SHA}"
