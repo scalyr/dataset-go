@@ -1,0 +1,152 @@
+name: Collector E2E
+
+# Builds a real OpenTelemetry Collector with contrib's datasetexporter from any
+# contrib branch, SHA or pull request, with a dataset-go branch `replace`d in,
+# and checks that it delivers every log to the fake DataSet server, with and
+# without an outage (scripts/run-collector-e2e.sh). Run it by hand for a
+# datasetexporter change in contrib, or a dataset-go change you want to check
+# through a collector, e.g.
+#   gh workflow run collector-e2e.yaml -f contrib_ref=53714
+#   gh workflow run collector-e2e.yaml --ref my-branch -f dataset_go_ref=v0.21.1
+
+# The pull_request trigger is a self-test for changes to the e2e itself, against
+# contrib main: a workflow_dispatch workflow cannot run before it is on main.
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - .github/workflows/collector-e2e.yaml
+      - e2e/collector/**
+      - scripts/run-collector-e2e.sh
+      - scripts/test-otel-contrib.sh
+      - examples/dummy-server/**
+      - examples/logs-generator/**
+      - internal/dummyserver/**
+      - scripts/otel-contrib-patches/**
+  workflow_dispatch:
+    inputs:
+      dataset_go_ref:
+        description: dataset-go branch, tag or SHA to build the exporter with (empty = the branch this runs from)
+        type: string
+        default: ''
+      contrib_repo:
+        description: contrib clone URL
+        type: string
+        default: https://github.com/open-telemetry/opentelemetry-collector-contrib.git
+      contrib_ref:
+        description: contrib branch, tag, SHA, pull/N/head, or a pull request number
+        type: string
+        default: main
+      events:
+        description: logs per run
+        type: string
+        default: '200000'
+
+permissions:
+  contents: read
+
+# A newer push cancels a PR's self-test; manual runs never cancel each other,
+# as two of them from one branch usually test different contrib refs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  collector-e2e:
+    name: Collector end to end
+    runs-on: ubuntu-latest
+    # Building the collector takes up to ~15 min; a passing run takes seconds.
+    # E2E_TIMEOUT_S bounds a failing one, so that four failing runs (each plus
+    # up to 90s of shutdown) still leave time for the summary and the logs.
+    timeout-minutes: 45
+    env:
+      # contrib's go.mod decides the Go version; auto downloads it if newer.
+      GOTOOLCHAIN: auto
+      CONTRIB_REPO: ${{ inputs.contrib_repo }}
+      CONTRIB_REF: ${{ inputs.contrib_ref }}
+      DATASET_GO_REF: ${{ inputs.dataset_go_ref }}
+      EVENTS: ${{ inputs.events }}
+      E2E_TIMEOUT_S: '300'
+    steps:
+      # Not in the job's env: the runner context is not available there.
+      - name: Set paths
+        run: |
+          {
+            echo "CONTRIB_DIR=${RUNNER_TEMP}/opentelemetry-collector-contrib"
+            echo "E2E_OUT=${RUNNER_TEMP}/e2e-out"
+          } >>"${GITHUB_ENV}"
+      # The scripts and configs come from the branch this runs from.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check out dataset-go ${{ inputs.dataset_go_ref }}
+        if: ${{ inputs.dataset_go_ref != '' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.dataset_go_ref }}
+          path: dataset-go-under-test
+          persist-credentials: false
+      - name: Select the dataset-go under test
+        run: |
+          dir="${GITHUB_WORKSPACE}"
+          [[ -z "${DATASET_GO_REF}" ]] || dir="${GITHUB_WORKSPACE}/dataset-go-under-test"
+          echo "DATASET_GO_DIR=${dir}" >>"${GITHUB_ENV}"
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: stable
+          cache: false
+      # Restore only: the OTel Contrib Tests workflow saves this cache, and most
+      # of contrib's modules are the same. Saving here would add a cache per run.
+      - name: Compute cache key
+        id: cache-key
+        run: |
+          {
+            echo "prefix=otel-contrib-${RUNNER_OS}-$(go env GOVERSION)-"
+            echo "gomodcache=$(go env GOMODCACHE)"
+            echo "gocache=$(go env GOCACHE)"
+          } >>"${GITHUB_OUTPUT}"
+      - name: Restore Go caches
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.cache-key.outputs.prefix }}none
+          restore-keys: ${{ steps.cache-key.outputs.prefix }}
+          path: |
+            ${{ steps.cache-key.outputs.gomodcache }}
+            ${{ steps.cache-key.outputs.gocache }}
+      - name: Build the collector
+        run: ./scripts/run-collector-e2e.sh --build-only
+      - name: Run the end-to-end tests
+        # Inputs are empty on pull_request.
+        run: E2E_PREBUILT="${E2E_OUT}/bin" ./scripts/run-collector-e2e.sh --events "${EVENTS:-200000}"
+      - name: Summary
+        if: ${{ always() }}
+        run: |
+          results="${E2E_OUT}/results.jsonl"
+          {
+            echo "## Collector end to end"
+            echo
+            echo "contrib: \`${CONTRIB_REPO:-upstream}\` \`${CONTRIB_REF:-main}\`, dataset-go: \`${DATASET_GO_REF:-${GITHUB_REF_NAME}}\`"
+            echo
+            if [[ -s "${results}" ]]; then
+              echo "| input | scenario | verdict | events | failed requests | seconds | events/s | MB/s | reason |"
+              echo "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |"
+              jq -r '"| \(.input) | \(.scenario) | \(.verdict) | \(.events)/\(.events_expected) | \(.failures) | \(.seconds) | \(.events_per_s) | \(.mb_per_s) | \(.reason) |"' "${results}"
+              echo
+              jq -r 'select(input_line_number == 1) | "contrib SHA `\(.contrib_sha)`, dataset-go SHA `\(.dataset_go_sha)`"' "${results}"
+            else
+              echo "No results, see the job log."
+            fi
+          } >>"${GITHUB_STEP_SUMMARY}"
+      - name: Upload results and logs
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: collector-e2e
+          path: |
+            ${{ env.E2E_OUT }}
+            !${{ env.E2E_OUT }}/bin
+            !${{ env.E2E_OUT }}/otelcol
+            !${{ env.E2E_OUT }}/*/input-*.log
+          if-no-files-found: warn

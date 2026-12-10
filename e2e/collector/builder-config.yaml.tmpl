@@ -1,0 +1,23 @@
+# Manifest for the OpenTelemetry Collector Builder (ocb), rendered by
+# scripts/run-collector-e2e.sh. @VERSION@ is replaced by the version that the
+# contrib checkout's cmd/otelcontribcol/builder-config.yaml uses for the same
+# module, so this file pins nothing that drifts from contrib. The script also
+# appends `replaces` for every contrib module (the checkout under test) and for
+# github.com/scalyr/dataset-go (the dataset-go under test).
+dist:
+  module: github.com/scalyr/dataset-go/e2e/otelcol
+  name: otelcol-e2e
+  description: Collector for the dataset-go end-to-end tests, testing only.
+  version: 0.0.0-e2e
+  output_path: @OUTPUT_PATH@
+
+receivers:
+  - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/receiver/filelogreceiver @VERSION@
+  - gomod: go.opentelemetry.io/collector/receiver/otlpreceiver @VERSION@
+
+exporters:
+  - gomod: github.com/open-telemetry/opentelemetry-collector-contrib/exporter/datasetexporter @VERSION@
+
+providers:
+  - gomod: go.opentelemetry.io/collector/confmap/provider/envprovider @VERSION@
+  - gomod: go.opentelemetry.io/collector/confmap/provider/fileprovider @VERSION@

@@ -7,9 +7,11 @@
 # those of the per-module checks its CI (build-and-test.yml) runs that dataset-go
 # can affect, as CONTRIBUTING.md asks of a contrib PR, plus `benchmark`.
 #
-# Usage: scripts/test-otel-contrib.sh [--checkout-only]
+# Usage: scripts/test-otel-contrib.sh [--checkout-only|--prepare]
 #   --checkout-only - only clone or reset CONTRIB_DIR (CI uses it to key its cache
 #                     on contrib's go.sum before the checks run); no patches are applied
+#   --prepare       - clone or reset CONTRIB_DIR and apply the patches, but change no
+#                     go.mod and run no checks (scripts/run-collector-e2e.sh builds from it)
 #
 # Before the checks, every scripts/otel-contrib-patches/*.patch is applied to the
 # contrib checkout, in name order. A patch adapts contrib to a dataset-go change
@@ -24,7 +26,9 @@
 #                   EVERY RUN DISCARDS ALL LOCAL CHANGES IN IT. Do not point it at your own clone;
 #                   the script refuses a directory whose origin is not CONTRIB_REPO.
 #   CONTRIB_REPO  - contrib clone URL (default the upstream GitHub repo)
-#   CONTRIB_REF   - branch to test against (default main)
+#   CONTRIB_REF   - what to test against (default main): a branch, tag, full commit SHA,
+#                   `pull/<N>/head`, or just the pull request number <N>. A pull request
+#                   from a fork is fetched from CONTRIB_REPO, so the fork needs no URL.
 #   CONTRIB_TARGETS - contrib make targets run, in order, in the exporter directory after
 #                   `make tidy` (default: see DEFAULT_TARGETS). Contrib's make variables,
 #                   e.g. GOTEST_OPT, can be overridden through the environment.
@@ -56,8 +60,11 @@ usage() {
   exit 2
 }
 checkout_only=false
+prepare_only=false
 if [[ $# -eq 1 && "$1" == --checkout-only ]]; then
   checkout_only=true
+elif [[ $# -eq 1 && "$1" == --prepare ]]; then
+  prepare_only=true
 elif [[ $# -ne 0 ]]; then
   usage
 fi
@@ -65,6 +72,9 @@ fi
 CONTRIB_DIR="${CONTRIB_DIR:-${XDG_CACHE_HOME:-${HOME}/.cache}/dataset-go/opentelemetry-collector-contrib}"
 CONTRIB_REPO="${CONTRIB_REPO:-https://github.com/open-telemetry/opentelemetry-collector-contrib.git}"
 CONTRIB_REF="${CONTRIB_REF:-main}"
+if [[ "${CONTRIB_REF}" =~ ^[0-9]+$ ]]; then
+  CONTRIB_REF="pull/${CONTRIB_REF}/head"
+fi
 # test-no-race and benchmark find nothing in the exporter today; they are cheap
 # and pick up `//go:build !race` tests or benchmarks contrib adds later.
 DEFAULT_TARGETS="lint test test-no-race mod-integration-test benchmark"
@@ -91,8 +101,19 @@ module="$(awk '$1 == "module" { print $2; exit }' "${root}/go.mod")"
 # directory counts as missing, so a pre-created CI path works.
 if [[ ! -e "${CONTRIB_DIR}" ]] || [[ -d "${CONTRIB_DIR}" && -z "$(ls -A "${CONTRIB_DIR}")" ]]; then
   echo "Cloning ${CONTRIB_REPO} (${CONTRIB_REF}) into ${CONTRIB_DIR}"
-  mkdir -p "$(dirname "${CONTRIB_DIR}")"
-  git clone --quiet --depth 1 --branch "${CONTRIB_REF}" "${CONTRIB_REPO}" "${CONTRIB_DIR}"
+  # Not `git clone --branch`: it takes only a branch or a tag, and a fetch also
+  # takes a SHA or pull/<N>/head.
+  mkdir -p "${CONTRIB_DIR}"
+  git -C "${CONTRIB_DIR}" init --quiet
+  git -C "${CONTRIB_DIR}" remote add origin "${CONTRIB_REPO}"
+  # On failure, drop the half-made clone: the directory was empty or missing,
+  # and an empty one counts as missing, so the next run (e.g. with a fixed
+  # CONTRIB_REPO) starts afresh instead of refusing the wrong origin.
+  if ! git -C "${CONTRIB_DIR}" fetch --quiet --depth 1 origin "${CONTRIB_REF}"; then
+    rm -rf "${CONTRIB_DIR}/.git"
+    die "cannot fetch '${CONTRIB_REF}' from ${CONTRIB_REPO}"
+  fi
+  git -C "${CONTRIB_DIR}" checkout --quiet --detach FETCH_HEAD
 else
   # The reset below is destructive, so check this is our clone: the top of its
   # own work tree (not a subdirectory of some other repo) with the expected origin.
@@ -107,7 +128,8 @@ else
   [[ "${origin}" == "${CONTRIB_REPO}" ]] ||
     die "${CONTRIB_DIR} has origin '${origin}', expected '${CONTRIB_REPO}'; refusing to reset it"
   echo "Updating ${CONTRIB_DIR} to the latest ${CONTRIB_REF}"
-  git -C "${dir}" fetch --quiet --depth 1 origin "${CONTRIB_REF}"
+  git -C "${dir}" fetch --quiet --depth 1 origin "${CONTRIB_REF}" ||
+    die "cannot fetch '${CONTRIB_REF}' from ${CONTRIB_REPO}"
   git -C "${dir}" checkout --quiet --force --detach FETCH_HEAD
   git -C "${dir}" clean --quiet -ffdx
 fi
@@ -117,8 +139,10 @@ if ${checkout_only}; then
   echo "${CONTRIB_DIR} is at ${CONTRIB_REPO} ${CONTRIB_REF} ${sha}"
   exit 0
 fi
-echo "Testing ${module} from ${root}"
-echo "against ${CONTRIB_REPO} ${CONTRIB_REF} at ${sha}"
+if ! ${prepare_only}; then
+  echo "Testing ${module} from ${root}"
+  echo "against ${CONTRIB_REPO} ${CONTRIB_REF} at ${sha}"
+fi
 
 [[ -f "${CONTRIB_DIR}/${EXPORTER}/go.mod" ]] || die "${EXPORTER}/go.mod not found in ${CONTRIB_DIR}"
 
@@ -142,6 +166,10 @@ for patch in ${patches[@]+"${patches[@]}"}; do
     echo "contrib patch ${name}: skipped, does not apply to ${sha}"
   fi
 done
+if ${prepare_only}; then
+  echo "${CONTRIB_DIR} is prepared at ${CONTRIB_REPO} ${CONTRIB_REF} ${sha}"
+  exit 0
+fi
 cd "${CONTRIB_DIR}/${EXPORTER}"
 
 # A structured go.mod edit, then contrib's `make tidy` regenerates go.sum: the

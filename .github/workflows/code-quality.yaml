@@ -94,6 +94,8 @@ jobs:
       # Needs Go: its seam case runs the real `go mod edit`.
       - name: Test scripts/test-otel-contrib.sh
         run: ./scripts/test-otel-contrib_test.sh
+      - name: Test scripts/run-collector-e2e.sh
+        run: ./scripts/run-collector-e2e_test.sh
       - name: Check for known vulnerabilities
         run: make govulncheck
       - name: Test scripts/install-dev-tools.sh and scripts/go-tool.sh

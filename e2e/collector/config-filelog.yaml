@@ -1,0 +1,19 @@
+# filelog input: the collector tails the files that examples/logs-generator wrote.
+receivers:
+  filelog:
+    # Quoted: the glob's "*" would otherwise be read as a YAML alias.
+    include:
+      - "${env:E2E_LOG_GLOB}"
+    start_at: beginning
+    # The default is to drop a batch the pipeline refused; retry it instead.
+    retry_on_failure:
+      enabled: true
+      initial_interval: 100ms
+      max_interval: 1s
+      max_elapsed_time: 0s
+
+service:
+  pipelines:
+    logs:
+      receivers: [filelog]
+      exporters: [dataset]

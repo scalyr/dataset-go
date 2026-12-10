@@ -77,6 +77,7 @@ test-scripts: ## Test the shell scripts in scripts/
 	./scripts/run-stress-test_test.sh
 	./scripts/check-stress-logs_test.sh
 	./scripts/test-otel-contrib_test.sh
+	./scripts/run-collector-e2e_test.sh
 	./scripts/run-example-client_test.sh
 	./scripts/install-dev-tools_test.sh
 	./scripts/go-tool_test.sh
@@ -188,6 +189,10 @@ bench-compare: ## Compare the benchmarks of BASE (default main) with the working
 .PHONY: test-otel-contrib
 test-otel-contrib: ## Run contrib's datasetexporter lint and tests against this checkout (network)
 	./scripts/test-otel-contrib.sh
+
+.PHONY: test-collector-e2e
+test-collector-e2e: ## Build a collector with contrib's datasetexporter and this checkout, check it delivers every log (network)
+	./scripts/run-collector-e2e.sh
 
 # Pinned, so a govulncheck release cannot change the result of an unchanged commit.
 GOVULNCHECK_VERSION ?= v1.10.0

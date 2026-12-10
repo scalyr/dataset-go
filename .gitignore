@@ -22,3 +22,6 @@ coverage*
 
 # uv-managed dev tools (pyproject.toml)
 .venv/
+
+# scripts/run-collector-e2e.sh results, logs and binaries
+/e2e-out/

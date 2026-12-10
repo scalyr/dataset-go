@@ -33,6 +33,7 @@ import (
 	"math"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -79,8 +80,9 @@ func WithAPIStatus(status, message string) Option {
 }
 
 // Stats are the counters the server keeps. Events and BytesRaw are only
-// counted when Decode is on. Failures counts rejected bodies and the error
-// responses that HTTPStatus asks for.
+// counted when Decode is on, and only for accepted (success) requests.
+// Failures counts rejected bodies and the error responses that HTTPStatus or
+// an APIStatus starting with "error" asks for.
 type Stats struct {
 	Requests        uint64 `json:"requests"`
 	Failures        uint64 `json:"failures"`
@@ -197,7 +199,7 @@ func (s *Server) addEvents(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 {
 		limit = MaxDecodedBytes
 	}
-	charged, err := s.consume(body, r.Header.Get("Content-Encoding"), settings.Decode, limit)
+	charged, events, err := s.consume(body, r.Header.Get("Content-Encoding"), settings.Decode, limit)
 	s.bytesCompressed.Add(body.n)
 	if err != nil {
 		s.failures.Add(1)
@@ -231,6 +233,17 @@ func (s *Server) addEvents(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	// Counted only once the request is accepted: the client resends a rejected
+	// one, so its events would otherwise be counted again on every retry.
+	// An error body status, as the client reads it (status starting with
+	// "error"): it retries error/server*, and drops error/client* without
+	// resending, but neither request was accepted.
+	if strings.HasPrefix(settings.APIStatus, "error") {
+		s.failures.Add(1)
+	} else if settings.Decode {
+		s.bytesRaw.Add(charged)
+		s.events.Add(events)
+	}
 	writeJSON(w, http.StatusOK, apiBody{
 		Status:       orDefault(settings.APIStatus, "success"),
 		Message:      orDefault(settings.APIMessage, "success"),
@@ -238,39 +251,37 @@ func (s *Server) addEvents(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// consume reads the whole body. When decode is on it parses the request and
-// counts its events. It returns the number of bytes to report as charged.
-func (s *Server) consume(body *countingReader, encoding string, decode bool, limit int64) (uint64, error) {
+// consume reads the whole body. When decode is on it parses the request. It
+// returns the number of bytes to report as charged and the number of events.
+func (s *Server) consume(body *countingReader, encoding string, decode bool, limit int64) (uint64, uint64, error) {
 	if !decode {
 		if _, err := io.Copy(io.Discard, body); err != nil {
-			return 0, fmt.Errorf("cannot read body: %w", err)
+			return 0, 0, fmt.Errorf("cannot read body: %w", err)
 		}
-		return body.n, nil
+		return body.n, 0, nil
 	}
 
 	var reader io.Reader = body
 	if encoding == "gzip" {
 		gz, err := gzip.NewReader(body)
 		if err != nil {
-			return 0, fmt.Errorf("cannot gunzip body: %w", err)
+			return 0, 0, fmt.Errorf("cannot gunzip body: %w", err)
 		}
 		defer func() { _ = gz.Close() }()
 		reader = gz
 	}
 	raw, err := io.ReadAll(io.LimitReader(reader, limit+1))
 	if err != nil {
-		return 0, fmt.Errorf("cannot read body: %w", err)
+		return 0, 0, fmt.Errorf("cannot read body: %w", err)
 	}
 	if int64(len(raw)) > limit {
-		return 0, fmt.Errorf("%w: more than %d bytes", errTooLarge, limit)
+		return 0, 0, fmt.Errorf("%w: more than %d bytes", errTooLarge, limit)
 	}
 	var req add_events.AddEventsRequest
 	if err := json.Unmarshal(raw, &req); err != nil {
-		return 0, fmt.Errorf("cannot parse body: %w", err)
+		return 0, 0, fmt.Errorf("cannot parse body: %w", err)
 	}
-	s.bytesRaw.Add(uint64(len(raw)))
-	s.events.Add(uint64(len(req.Events)))
-	return uint64(len(raw)), nil
+	return uint64(len(raw)), uint64(len(req.Events)), nil
 }
 
 func (s *Server) params(w http.ResponseWriter, r *http.Request) {
