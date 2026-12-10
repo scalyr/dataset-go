@@ -32,6 +32,12 @@ import (
 	"github.com/scalyr/dataset-go/pkg/buffer_config"
 )
 
+// countingLifetime is the MaxLifetime of the tests below. They expect the
+// events of one AddEvents call to land in one buffer, and the age of a buffer
+// counts from its first event, so a stall longer than this between two events
+// of a call splits them into two buffers. 10 ms did on a slow macOS runner.
+const countingLifetime = 250 * time.Millisecond
+
 // assertEventsAccounted checks Enqueued = Processed + Dropped + Broken and the
 // expected split between processed and dropped.
 func assertEventsAccounted(t *testing.T, client *DataSetClient, processed, dropped uint64) {
@@ -66,7 +72,7 @@ func TestEventsOfRejectedBufferAreCountedAsDropped(t *testing.T) {
 	defer server.Close()
 
 	cfg := newDataSetConfig(server.URL, *newBufferSettings(
-		buffer_config.WithMaxLifetime(10*time.Millisecond),
+		buffer_config.WithMaxLifetime(countingLifetime),
 		buffer_config.WithPurgeOlderThan(time.Hour),
 	), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
@@ -94,7 +100,7 @@ func TestEventsOfBufferDroppedAfterRetriesAreCountedAsDropped(t *testing.T) {
 	defer server.Close()
 
 	cfg := newDataSetConfig(server.URL, *newBufferSettings(
-		buffer_config.WithMaxLifetime(10*time.Millisecond),
+		buffer_config.WithMaxLifetime(countingLifetime),
 		buffer_config.WithPurgeOlderThan(time.Hour),
 		buffer_config.WithRetryInitialInterval(buffer_config.MinimalInitialInterval),
 		buffer_config.WithRetryRandomizationFactor(0.1),
@@ -126,7 +132,7 @@ func TestOnlyEventsOfDroppedBufferAreCountedAsDropped(t *testing.T) {
 	defer server.Close()
 
 	cfg := newDataSetConfig(server.URL, *newBufferSettings(
-		buffer_config.WithMaxLifetime(10*time.Millisecond),
+		buffer_config.WithMaxLifetime(countingLifetime),
 		buffer_config.WithPurgeOlderThan(time.Hour),
 	), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
@@ -161,7 +167,7 @@ func TestEventsSuccessRateWithOneOfTwoBuffersDropped(t *testing.T) {
 	defer server.Close()
 
 	cfg := newDataSetConfig(server.URL, *newBufferSettings(
-		buffer_config.WithMaxLifetime(10*time.Millisecond),
+		buffer_config.WithMaxLifetime(countingLifetime),
 		buffer_config.WithPurgeOlderThan(time.Hour),
 	), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
@@ -190,7 +196,7 @@ func TestEventsOfBufferWithUnbuildablePayloadAreCountedAsDropped(t *testing.T) {
 	defer server.Close()
 
 	cfg := newDataSetConfig(server.URL, *newBufferSettings(
-		buffer_config.WithMaxLifetime(10*time.Millisecond),
+		buffer_config.WithMaxLifetime(countingLifetime),
 		buffer_config.WithPurgeOlderThan(time.Hour),
 	), *newDataSetServerHostSettings())
 	client, err := NewClient(cfg, &http.Client{}, (&logRecorder{}).logger(), nil, nil)
@@ -223,7 +229,7 @@ func TestShutdownCountsEventsOfBufferDroppedDuringShutdown(t *testing.T) {
 	defer server.Close()
 
 	cfg := newDataSetConfig(server.URL, *newBufferSettings(
-		buffer_config.WithMaxLifetime(10*time.Millisecond),
+		buffer_config.WithMaxLifetime(countingLifetime),
 		buffer_config.WithPurgeOlderThan(time.Hour),
 	), *newDataSetServerHostSettings())
 	logs := &logRecorder{}
