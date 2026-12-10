@@ -106,8 +106,13 @@ if [[ ! -e "${CONTRIB_DIR}" ]] || [[ -d "${CONTRIB_DIR}" && -z "$(ls -A "${CONTR
   mkdir -p "${CONTRIB_DIR}"
   git -C "${CONTRIB_DIR}" init --quiet
   git -C "${CONTRIB_DIR}" remote add origin "${CONTRIB_REPO}"
-  git -C "${CONTRIB_DIR}" fetch --quiet --depth 1 origin "${CONTRIB_REF}" ||
+  # On failure, drop the half-made clone: the directory was empty or missing,
+  # and an empty one counts as missing, so the next run (e.g. with a fixed
+  # CONTRIB_REPO) starts afresh instead of refusing the wrong origin.
+  if ! git -C "${CONTRIB_DIR}" fetch --quiet --depth 1 origin "${CONTRIB_REF}"; then
+    rm -rf "${CONTRIB_DIR}/.git"
     die "cannot fetch '${CONTRIB_REF}' from ${CONTRIB_REPO}"
+  fi
   git -C "${CONTRIB_DIR}" checkout --quiet --detach FETCH_HEAD
 else
   # The reset below is destructive, so check this is our clone: the top of its

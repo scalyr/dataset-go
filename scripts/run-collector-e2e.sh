@@ -31,8 +31,11 @@
 #                    applies scripts/otel-contrib-patches/)
 #   DATASET_GO_DIR - the dataset-go to build the exporter with (default: this checkout)
 #   E2E_OUT        - results, logs and binaries (default: ./e2e-out)
-#   E2E_OUTAGE_S   - length of the outage (default 10)
+#   E2E_OUTAGE_S   - length of the outage (default 10); the exporter retries a
+#                    buffer for E2E_OUTAGE_S + 120 seconds before it drops it
 #   E2E_TIMEOUT_S  - how long a run may take to deliver everything (default 600)
+#   E2E_GEN_EXIT_S - how long telemetrygen may take to exit once every event
+#                    arrived, before it is killed and the run fails (default 30)
 #   E2E_FILES      - files the filelog input spreads the events over, one
 #                    DataSet session each (default 4)
 #   E2E_PREBUILT   - a directory with otelcol-e2e, telemetrygen, dummy-server and
@@ -82,7 +85,8 @@ E2E_OUT="${E2E_OUT:-${PWD}/e2e-out}"
 E2E_OUTAGE_S="${E2E_OUTAGE_S:-10}"
 E2E_TIMEOUT_S="${E2E_TIMEOUT_S:-600}"
 E2E_FILES="${E2E_FILES:-4}"
-for v in E2E_OUTAGE_S E2E_TIMEOUT_S E2E_FILES; do
+E2E_GEN_EXIT_S="${E2E_GEN_EXIT_S:-30}"
+for v in E2E_OUTAGE_S E2E_TIMEOUT_S E2E_FILES E2E_GEN_EXIT_S; do
   [[ "${!v}" =~ ^[1-9][0-9]*$ ]] || die "${v} must be a positive integer, got '${!v}'"
 done
 mkdir -p "${E2E_OUT}"
@@ -124,6 +128,7 @@ render_manifest() {
 
 if [[ -n "${E2E_PREBUILT:-}" ]]; then
   bin="$(cd "${E2E_PREBUILT}" && pwd -P)"
+  [[ -s "${bin}/contrib.sha" ]] && contrib_sha="$(<"${bin}/contrib.sha")"
 else
   bin="${E2E_OUT}/bin"
   mkdir -p "${bin}"
@@ -131,6 +136,8 @@ else
   CONTRIB_DIR="${CONTRIB_DIR:-${XDG_CACHE_HOME:-${HOME}/.cache}/dataset-go/opentelemetry-collector-contrib}"
   contrib="$(cd "${CONTRIB_DIR}" && pwd -P)"
   contrib_sha="$(git -C "${contrib}" rev-parse HEAD)"
+  # For a later run with E2E_PREBUILT, so its results name the tested commit.
+  echo "${contrib_sha}" >"${bin}/contrib.sha"
 
   builder_ver="$(awk '$1 == "go.opentelemetry.io/collector/cmd/builder" && $2 ~ /^v/ { print $2; exit }' "${contrib}/internal/tools/go.mod")"
   [[ -n "${builder_ver}" ]] || die "no go.opentelemetry.io/collector/cmd/builder in ${contrib}/internal/tools/go.mod"
@@ -202,6 +209,7 @@ run_one() {
   local url="http://${addr}"
 
   export E2E_SERVER_URL="${url}"
+  export E2E_RETRY_MAX_ELAPSED="$((E2E_OUTAGE_S + 120))s"
   local configs=(--config "${root}/e2e/collector/config-common.yaml" --config "${root}/e2e/collector/config-${input}.yaml")
   if [[ "${input}" == filelog ]]; then
     # Each file gets its share; the last one the remainder.
@@ -224,7 +232,7 @@ run_one() {
   local col_pid=$!
   pids+=("${col_pid}")
 
-  local gen_rc=0 gen_pid=""
+  local gen_rc=0 gen_pid="" _
   if [[ "${input}" == otlp ]]; then
     # In the background: during an outage the collector holds telemetrygen back
     # (block_on_overflow), and only the loop below ends the outage.
@@ -279,10 +287,17 @@ run_one() {
   [[ ${seconds} -gt 0 ]] || seconds=1
 
   if [[ -n "${gen_pid}" ]]; then
-    # Everything arrived: telemetrygen is only exiting, let it. Otherwise the
-    # run failed already, so stop it.
-    # run failed already, so stop it, and report why it failed, not the kill.
+    # Everything arrived: telemetrygen is only exiting, give it E2E_GEN_EXIT_S. Otherwise
+    # the run failed already, so stop it, and report why it failed, not the kill.
     if [[ ${received} -ge ${events} ]]; then
+      for _ in $(seq $((E2E_GEN_EXIT_S * 10))); do
+        kill -0 "${gen_pid}" 2>/dev/null || break
+        sleep 0.1
+      done
+      if kill -0 "${gen_pid}" 2>/dev/null; then
+        kill -KILL "${gen_pid}" 2>/dev/null || true
+        echo "${name}: telemetrygen did not exit within ${E2E_GEN_EXIT_S}s of the last event"
+      fi
       wait "${gen_pid}" || gen_rc=$?
     else
       kill "${gen_pid}" 2>/dev/null || true
@@ -292,7 +307,7 @@ run_one() {
 
   # Shut the collector down and count again: a late retry would show up here.
   # Bounded: the exporter may wait retry_shutdown_timeout (60s) for buffers.
-  local col_rc=0 _
+  local col_rc=0
   kill -TERM "${col_pid}" 2>/dev/null || true
   for _ in $(seq 900); do
     kill -0 "${col_pid}" 2>/dev/null || break
@@ -306,6 +321,9 @@ run_one() {
   stats="$(curl -fsS "${url}/stats" 2>/dev/null || true)"
   kill -TERM "${server_pid}" 2>/dev/null || true
   wait "${server_pid}" 2>/dev/null || true
+  # All of this run's processes are reaped: their PIDs may be reused, so the
+  # EXIT trap must not kill them.
+  pids=()
 
   received="$(stat events "${stats}")"
   local requests failures bytes_raw bytes_comp

@@ -365,6 +365,20 @@ else
   fail "a missing CONTRIB_REF fails with a clear error and runs nothing" "rc1=${rc1} out1=${out1} rc=${rc} out=${out}"
 fi
 
+# --- sad: a failed fresh fetch leaves no clone behind, so a fixed CONTRIB_REPO works next ---
+badrepo="${work}/ref-badrepo"
+CONTRIB_REPO="file://${work}/no-such-repo" run "${tree}" "${badrepo}" --checkout-only
+rc1=${rc}
+out1=${out}
+left=no
+[[ -e "${badrepo}/.git" ]] && left=yes
+run "${tree}" "${badrepo}" --checkout-only
+if [[ ${rc1} -ne 0 && "${out1}" == *"cannot fetch"* && ${left} == no && ${rc} -eq 0 && -d "${badrepo}/.git" ]]; then
+  pass "a failed fresh fetch is cleaned up and the next run with the right repo clones"
+else
+  fail "a failed fresh fetch is cleaned up and the next run with the right repo clones" "rc1=${rc1} left=${left} out1=${out1} rc=${rc} out=${out}"
+fi
+
 # --- sad: a go.mod without a module line is rejected ---
 bad=$(new_tree no-module)
 echo "go 1.24" >"${bad}/go.mod"

@@ -230,6 +230,27 @@ func TestErrorAPIStatusCountsNoEvents(t *testing.T) {
 	assert.Equal(t, uint64(1), st.Failures)
 }
 
+// The client treats only a status starting with "error" as not accepted, so
+// any other status counts the events, as the client will not resend them.
+func TestNonErrorAPIStatusCountsEvents(t *testing.T) {
+	for _, status := range []string{"success", "success/partial", "warning"} {
+		s, ts := start(t, dummyserver.WithDecode(true), dummyserver.WithAPIStatus(status, ""))
+		_, parsed := post(t, ts.URL+"/api/addEvents", addEventsBody(t, 3), true)
+		assert.Equal(t, status, parsed.Status)
+		st := s.Stats()
+		assert.Equal(t, uint64(3), st.Events, status)
+		assert.Zero(t, st.Failures, status)
+	}
+}
+
+func TestErrorClientAPIStatusCountsNoEvents(t *testing.T) {
+	s, ts := start(t, dummyserver.WithDecode(true), dummyserver.WithAPIStatus("error/client/badParam", "bad"))
+	post(t, ts.URL+"/api/addEvents", addEventsBody(t, 3), true)
+	st := s.Stats()
+	assert.Zero(t, st.Events)
+	assert.Equal(t, uint64(1), st.Failures)
+}
+
 func TestRetryAfterIsRoundedUp(t *testing.T) {
 	_, ts := start(t, dummyserver.WithHTTPStatus(http.StatusServiceUnavailable), dummyserver.WithRetryAfter(500*time.Millisecond))
 	resp, _ := post(t, ts.URL+"/api/addEvents", addEventsBody(t, 1), true)

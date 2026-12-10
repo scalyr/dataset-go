@@ -11,7 +11,9 @@ exporters:
       # the server coming back.
       retry_initial_interval: 100ms
       retry_max_interval: 1s
-      retry_max_elapsed_time: 120s
+      # The outage plus 120s (set by run-collector-e2e.sh), so that no buffer
+      # gives up while the server is still down.
+      retry_max_elapsed_time: ${env:E2E_RETRY_MAX_ELAPSED}
       retry_shutdown_timeout: 60s
     retry_on_failure:
       enabled: true

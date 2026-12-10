@@ -201,6 +201,20 @@ else
   [[ -z "${genpid}" ]] || kill "${genpid}" 2>/dev/null
 fi
 
+# --- sad: a telemetrygen that does not exit after every event arrived is killed ---
+rm -f "${work}/calls.log.genpid"
+start=$(date +%s)
+FAKE_EVENTS=10 FAKE_GEN_HANG=1 E2E_GEN_EXIT_S=1 run --input otlp --scenario delivery --events 10
+took=$(($(date +%s) - start))
+genpid=$(cat "${work}/calls.log.genpid" 2>/dev/null)
+if [[ ${rc} -ne 0 && "${out}" == *"telemetrygen did not exit within 1s of the last event"* && ${took} -lt 15 &&
+  -n "${genpid}" ]] && ! kill -0 "${genpid}" 2>/dev/null; then
+  pass "a telemetrygen hanging after the last event is killed after E2E_GEN_EXIT_S and fails the run"
+else
+  fail "a telemetrygen hanging after the last event is killed after E2E_GEN_EXIT_S and fails the run" "rc=${rc} took=${took}s out=${out}"
+  [[ -z "${genpid}" ]] || kill "${genpid}" 2>/dev/null
+fi
+
 # --- sad: timeout, early collector exit, and a failed shutdown ---
 FAKE_EVENTS=0 E2E_TIMEOUT_S=1 run --input filelog --scenario delivery --events 10
 if [[ ${rc} -ne 0 && "${out}" == *"timed out after 1s"* && "${out}" == *"lost 10 events"* ]]; then
@@ -247,7 +261,7 @@ for args in "--input syslog" "--input" "--scenario chaos" "--events 0" "--events
     fail "'${args}' is rejected before anything runs" "rc=${rc} out=${out}"
   fi
 done
-for v in E2E_FILES E2E_OUTAGE_S E2E_TIMEOUT_S; do
+for v in E2E_FILES E2E_OUTAGE_S E2E_TIMEOUT_S E2E_GEN_EXIT_S; do
   out=$(env "${v}=zero" PATH="${work}/bin:${PATH}" CALL_LOG="${work}/calls.log" E2E_PREBUILT="${prebuilt}" \
     E2E_OUT="${work}/out" "${script}" 2>&1)
   rc=$?
@@ -326,6 +340,21 @@ if [[ "${manifest}" == *"  - github.com/open-telemetry/opentelemetry-collector-c
 else
   fail "the manifest replaces every contrib module with the checkout and dataset-go with this tree" "manifest=${manifest}"
 fi
+built_sha=$(cat "${work}/out/bin/contrib.sha" 2>/dev/null)
+if [[ "${built_sha}" =~ ^[0-9a-f]{40}$ && "${built_sha}" == "$(git -C "${contrib_dir}" rev-parse HEAD)" ]]; then
+  pass "--build-only records the contrib SHA next to the binaries"
+else
+  fail "--build-only records the contrib SHA next to the binaries" "contrib.sha=${built_sha}"
+fi
+cp -R "${prebuilt}" "${work}/prebuilt-sha" && echo "${built_sha}" >"${work}/prebuilt-sha/contrib.sha"
+saved_calls=${calls}
+FAKE_EVENTS=10 E2E_PREBUILT="${work}/prebuilt-sha" run --input filelog --scenario delivery --events 10
+if [[ ${rc} -eq 0 && "${results}" == *"\"contrib_sha\":\"${built_sha}\""* ]]; then
+  pass "a run on prebuilt binaries reports the contrib SHA they were built from"
+else
+  fail "a run on prebuilt binaries reports the contrib SHA they were built from" "rc=${rc} results=${results}"
+fi
+calls=${saved_calls}
 if [[ "${calls}" == *"go build -o ${work}/out/bin/telemetrygen"* && "${calls}" != *"otelcol-e2e --config"* ]]; then
   pass "--build-only builds telemetrygen from the checkout and runs nothing"
 else
@@ -357,7 +386,7 @@ yaml.safe_load(open(sys.argv[1]))' "${f}"
   *) fail "$(basename "${f}") is valid YAML" ;;
   esac
 done
-for v in E2E_SERVER_URL E2E_LOG_GLOB E2E_OTLP_ENDPOINT; do
+for v in E2E_SERVER_URL E2E_RETRY_MAX_ELAPSED E2E_LOG_GLOB E2E_OTLP_ENDPOINT; do
   if grep -q "\${env:${v}}" "${repo_root}"/e2e/collector/config-*.yaml && grep -q "${v}=" "${script}"; then
     pass "${v} is set by the script and used by a collector config"
   else
