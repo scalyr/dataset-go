@@ -28,7 +28,8 @@
 # Environment:
 #   CONTRIB_DIR, CONTRIB_REPO, CONTRIB_REF - the contrib checkout, as for
 #                    scripts/test-otel-contrib.sh (which does the checkout and
-#                    applies scripts/otel-contrib-patches/)
+#                    applies scripts/otel-contrib-patches/). results.jsonl records them
+#                    as given, so for an <owner>:<branch> ref contrib_sha is in the fork.
 #   DATASET_GO_DIR - the dataset-go to build the exporter with (default: this checkout)
 #   E2E_OUT        - results, logs and binaries (default: ./e2e-out)
 #   E2E_OUTAGE_S   - length of the outage (default 10); the exporter retries a

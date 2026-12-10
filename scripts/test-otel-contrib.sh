@@ -87,19 +87,26 @@ fetch_url="${CONTRIB_REPO}"
 # CONTRIB_REPO split into everything before the owner, the owner, and the repo
 # (https://github.com/ + open-telemetry + opentelemetry-collector-contrib.git).
 repo_re='^(.*[/:])([^/:]+)/([^/]+)$'
+lower() { tr '[:upper:]' '[:lower:]' <<<"$1"; }
 if [[ "${CONTRIB_REF}" =~ ^[0-9]+$ ]]; then
   CONTRIB_REF="pull/${CONTRIB_REF}/head"
-elif [[ "${CONTRIB_REF}" =~ ^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+)(/.*)?$ ]]; then
+elif [[ "${CONTRIB_REF}" =~ ^https://github\.com/([^/]+)/([^/]+)/pull/([0-9]+)([/?#].*)?$ ]]; then
   url_repo="${BASH_REMATCH[1]}/${BASH_REMATCH[2]}" pr="${BASH_REMATCH[3]}"
-  [[ "${CONTRIB_REPO}" =~ ${repo_re} ]] && [[ "${BASH_REMATCH[2]}/${BASH_REMATCH[3]%.git}" == "${url_repo}" ]] ||
+  # GitHub owner and repo names are case-insensitive.
+  [[ "${CONTRIB_REPO%/}" =~ ${repo_re} ]] &&
+    [[ "$(lower "${BASH_REMATCH[2]}/${BASH_REMATCH[3]%.git}")" == "$(lower "${url_repo}")" ]] ||
     die "CONTRIB_REF '${CONTRIB_REF}' is a pull request of ${url_repo}, not of CONTRIB_REPO ${CONTRIB_REPO}"
   CONTRIB_REF="pull/${pr}/head"
+elif [[ "${CONTRIB_REF}" == *://* ]]; then
+  # Checked before <owner>:<branch>, which would take the scheme for an owner.
+  die "CONTRIB_REF '${CONTRIB_REF}' is a URL but not https://github.com/<owner>/<repo>/pull/<N>"
 elif [[ "${CONTRIB_REF}" == *:* ]]; then
-  # Git forbids ':' in ref names, so this cannot be a branch, tag or SHA.
-  [[ "${CONTRIB_REF}" =~ ^([A-Za-z0-9][A-Za-z0-9-]*):([^:]+)$ ]] ||
+  # Git forbids ':' in ref names, so this cannot be a branch, tag or SHA. A
+  # branch may not start with '-' either, and git fetch would take it for an option.
+  [[ "${CONTRIB_REF}" =~ ^([A-Za-z0-9][A-Za-z0-9-]*):([^:/-][^:]*)$ ]] ||
     die "CONTRIB_REF '${CONTRIB_REF}' is neither a ref nor <owner>:<branch>"
   owner="${BASH_REMATCH[1]}" branch="${BASH_REMATCH[2]}"
-  [[ "${CONTRIB_REPO}" =~ ${repo_re} ]] ||
+  [[ "${CONTRIB_REPO%/}" =~ ${repo_re} ]] ||
     die "CONTRIB_REPO '${CONTRIB_REPO}' has no <owner>/<repo> to put the fork owner ${owner} in"
   fetch_url="${BASH_REMATCH[1]}${owner}/${BASH_REMATCH[3]}"
   fetch_from="${fetch_url}"
@@ -135,7 +142,7 @@ if [[ ! -e "${CONTRIB_DIR}" ]] || [[ -d "${CONTRIB_DIR}" && -z "$(ls -A "${CONTR
   # On failure, drop the half-made clone: the directory was empty or missing,
   # and an empty one counts as missing, so the next run (e.g. with a fixed
   # CONTRIB_REPO) starts afresh instead of refusing the wrong origin.
-  if ! git -C "${CONTRIB_DIR}" fetch --quiet --depth 1 "${fetch_from}" "${CONTRIB_REF}"; then
+  if ! git -C "${CONTRIB_DIR}" fetch --quiet --depth 1 -- "${fetch_from}" "${CONTRIB_REF}"; then
     rm -rf "${CONTRIB_DIR}/.git"
     die "cannot fetch '${CONTRIB_REF}' from ${fetch_url}"
   fi
@@ -154,7 +161,7 @@ else
   [[ "${origin}" == "${CONTRIB_REPO}" ]] ||
     die "${CONTRIB_DIR} has origin '${origin}', expected '${CONTRIB_REPO}'; refusing to reset it"
   echo "Updating ${CONTRIB_DIR} to the latest ${CONTRIB_REF}"
-  git -C "${dir}" fetch --quiet --depth 1 "${fetch_from}" "${CONTRIB_REF}" ||
+  git -C "${dir}" fetch --quiet --depth 1 -- "${fetch_from}" "${CONTRIB_REF}" ||
     die "cannot fetch '${CONTRIB_REF}' from ${fetch_url}"
   git -C "${dir}" checkout --quiet --force --detach FETCH_HEAD
   git -C "${dir}" clean --quiet -ffdx

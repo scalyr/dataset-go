@@ -392,8 +392,13 @@ gh_run() {
     CONTRIB_REPO="https://github.com/up/upstream.git" run "$@"
 }
 ghdir="${work}/ref-gh"
-for ref in "https://github.com/up/upstream/pull/7" "https://github.com/up/upstream/pull/7/files" "someone:fork-branch"; do
-  fresh="${work}/ref-gh-${ref//[\/:]/-}"
+n=0
+for ref in "https://github.com/up/upstream/pull/7" "https://github.com/up/upstream/pull/7/files" \
+  "https://github.com/up/upstream/pull/7#issuecomment-1" "https://github.com/up/upstream/pull/7?w=1" \
+  "https://github.com/Up/Upstream/pull/7" "someone:fork-branch"; do
+  # Numbered: names from the refs collide on a case-insensitive file system.
+  n=$((n + 1))
+  fresh="${work}/ref-gh-${n}"
   CONTRIB_REF="${ref}" gh_run "${tree}" "${fresh}" --checkout-only
   rc1=${rc} out1=${out}
   head1=$(head_of "${fresh}" 2>/dev/null)
@@ -435,6 +440,11 @@ for case in \
   ":fork-branch|neither a ref nor <owner>:<branch>" \
   "someone:|neither a ref nor <owner>:<branch>" \
   "-x:fork-branch|neither a ref nor <owner>:<branch>" \
+  "someone:--upload-pack=touch-pwned|neither a ref nor <owner>:<branch>" \
+  "someone:/fork-branch|neither a ref nor <owner>:<branch>" \
+  "http://github.com/up/upstream/pull/7|is a URL but not https://github.com/<owner>/<repo>/pull/<N>" \
+  "https://ghe.example.com/up/upstream/pull/7|is a URL but not https://github.com/<owner>/<repo>/pull/<N>" \
+  "https://github.com/up/upstream/issues/7|is a URL but not https://github.com/<owner>/<repo>/pull/<N>" \
   "nobody:fork-branch|cannot fetch 'fork-branch' from https://github.com/nobody/upstream.git" \
   "someone:no-such-branch|cannot fetch 'no-such-branch' from https://github.com/someone/upstream.git"; do
   ref="${case%%|*}" want="${case#*|}"
@@ -445,6 +455,18 @@ for case in \
   else
     fail "CONTRIB_REF=${ref} fails with '${want}' and runs nothing" "rc=${rc} out=${out} calls=${calls}"
   fi
+done
+# A CONTRIB_REPO with a trailing slash or without .git names the same repo.
+for repo in "https://github.com/up/upstream.git/" "https://github.com/up/upstream"; do
+  for ref in "https://github.com/up/upstream/pull/7" "someone:fork-branch"; do
+    CONTRIB_REF="${ref}" CONTRIB_REPO="${repo}" GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.file://${gh}/.insteadOf" \
+      GIT_CONFIG_VALUE_0="https://github.com/" run "${tree}" "${work}/ref-repo-${repo//[\/:]/-}-${ref//[\/:]/-}" --checkout-only
+    if [[ ${rc} -eq 0 && "${out}" == *"${pr_sha}"* ]]; then
+      pass "CONTRIB_REF=${ref} works with CONTRIB_REPO=${repo}"
+    else
+      fail "CONTRIB_REF=${ref} works with CONTRIB_REPO=${repo}" "rc=${rc} out=${out}"
+    fi
+  done
 done
 CONTRIB_REF=someone:fork-branch CONTRIB_REPO=upstream run "${tree}" "${work}/ref-noowner"
 if [[ ${rc} -ne 0 && "${out}" == *"has no <owner>/<repo> to put the fork owner someone in"* ]]; then
