@@ -219,8 +219,9 @@ own contrib patches), runs both builds in turn on the same runner (`repeat`,
 [`repeat-collector-e2e.sh`](scripts/repeat-collector-e2e.sh)), and compares
 them in the job summary: per run, the median events/s, collector CPU time,
 peak RSS, requests and compressed bytes, the change, and the spread between
-repeats. A change within that spread is noise, and the shared runner makes
-events/s the noisiest; CPU time and RSS are steadier. A change is named better
+repeats. A change within that spread is noise. Collector CPU time in the
+delivery runs is the steadiest metric, events/s varies more on the shared
+runner, and peak RSS, which follows the Go GC, varies most. A change is named better
 or worse only with at least 5 passing runs on each side; with fewer, chance
 alone names some. Both builds get the same fake server and log generators
 (`telemetrygen` included), so only the collectors differ. `-f compare=false` skips

@@ -29,9 +29,11 @@
 # side, and in nearly all at 2. With fewer than two runs on a side there is no
 # spread at all, and the noise is a dash.
 #
-# The collector's CPU time and peak RSS vary far less between runs than the
-# wall-clock events/s, which the shared runner's other load also moves. The
-# outage scenario's time is mostly the outage itself. Each run's time and CPU
+# In A/A runs on GitHub's runners, the collector's CPU time in the delivery
+# runs was the steadiest metric (a few percent), events/s moved more with the
+# runner's other load (the otlp runs most), and peak RSS, which follows the Go
+# GC, the most (up to ~40%). The outage scenario's time is mostly the outage
+# itself, and its CPU time also varies widely. Each run's time and CPU
 # include the collector's start, the same for both, which damps the relative
 # change of a short run. compressed MB changes only with the payload.
 # requests also moves by one with timing (where the buffers happen to be cut),
