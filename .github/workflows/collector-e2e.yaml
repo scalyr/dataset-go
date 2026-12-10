@@ -8,6 +8,9 @@ name: Collector E2E
 # through a collector, e.g.
 #   gh workflow run collector-e2e.yaml -f contrib_ref=53714
 #   gh workflow run collector-e2e.yaml --ref my-branch -f dataset_go_ref=v0.21.1
+# It also builds dataset-go main with contrib main, runs both builds in turn
+# on the same runner, and puts a performance comparison in the job summary
+# (scripts/compare-collector-e2e.sh).
 
 # The pull_request trigger is a self-test for changes to the e2e itself, against
 # contrib main: a workflow_dispatch workflow cannot run before it is on main.
@@ -20,6 +23,7 @@ on:
       - e2e/collector/**
       - scripts/run-collector-e2e.sh
       - scripts/test-otel-contrib.sh
+      - scripts/compare-collector-e2e.sh
       - examples/dummy-server/**
       - examples/logs-generator/**
       - internal/dummyserver/**
@@ -42,6 +46,14 @@ on:
         description: logs per run
         type: string
         default: '200000'
+      compare:
+        description: also build dataset-go main with contrib main and compare the performance
+        type: boolean
+        default: true
+      repeat:
+        description: how many times each build runs the four runs, for the medians
+        type: string
+        default: '5'
 
 permissions:
   contents: read
@@ -56,10 +68,11 @@ jobs:
   collector-e2e:
     name: Collector end to end
     runs-on: ubuntu-latest
-    # Building the collector takes up to ~15 min; a passing run takes seconds.
-    # E2E_TIMEOUT_S bounds a failing one, so that four failing runs (each plus
-    # up to 90s of shutdown) still leave time for the summary and the logs.
-    timeout-minutes: 45
+    # A collector build takes a few minutes with a warm cache, up to ~15 cold;
+    # the four runs take under a minute when they pass. E2E_TIMEOUT_S bounds a
+    # failing run (plus up to 90s of shutdown), and a failing build stops all
+    # repeats after its first round, so that still leaves time for the summary.
+    timeout-minutes: 90
     env:
       # contrib's go.mod decides the Go version; auto downloads it if newer.
       GOTOOLCHAIN: auto
@@ -67,6 +80,9 @@ jobs:
       CONTRIB_REF: ${{ inputs.contrib_ref }}
       DATASET_GO_REF: ${{ inputs.dataset_go_ref }}
       EVENTS: ${{ inputs.events }}
+      # Inputs are empty on pull_request: compare, five times.
+      COMPARE: ${{ github.event_name == 'pull_request' || inputs.compare }}
+      REPEAT: ${{ inputs.repeat || '5' }}
       E2E_TIMEOUT_S: '300'
     steps:
       # Not in the job's env: the runner context is not available there.
@@ -92,6 +108,13 @@ jobs:
           dir="${GITHUB_WORKSPACE}"
           [[ -z "${DATASET_GO_REF}" ]] || dir="${GITHUB_WORKSPACE}/dataset-go-under-test"
           echo "DATASET_GO_DIR=${dir}" >>"${GITHUB_ENV}"
+      - name: Check out dataset-go main for the comparison
+        if: ${{ env.COMPARE == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          path: dataset-go-main
+          persist-credentials: false
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -117,24 +140,78 @@ jobs:
             ${{ steps.cache-key.outputs.gocache }}
       - name: Build the collector
         run: ./scripts/run-collector-e2e.sh --build-only
+      # The same scripts, configs and patches (this branch's) for both builds,
+      # so only dataset-go and contrib differ. Nothing to compare when both
+      # already are main. A broken main only loses the comparison: the next
+      # step runs without it when its collector is missing.
+      - name: Build the collector from dataset-go main and contrib main
+        if: ${{ env.COMPARE == 'true' }}
+        continue-on-error: true
+        run: |
+          repo="${CONTRIB_REPO:-https://github.com/open-telemetry/opentelemetry-collector-contrib.git}"
+          contrib_main="$(git ls-remote "${repo}" refs/heads/main | cut -f1)"
+          if [[ "$(git -C dataset-go-main rev-parse HEAD)" == "$(git -C "${DATASET_GO_DIR}" rev-parse HEAD)" &&
+            "${contrib_main}" == "$(cat "${E2E_OUT}/bin/contrib.sha")" ]]; then
+            echo "This run already tests dataset-go main with contrib main, nothing to compare"
+            exit 0
+          fi
+          CONTRIB_DIR="${RUNNER_TEMP}/contrib-main" CONTRIB_REF=main DATASET_GO_DIR="${GITHUB_WORKSPACE}/dataset-go-main" \
+            E2E_OUT="${RUNNER_TEMP}/e2e-main" ./scripts/run-collector-e2e.sh --build-only
+      # Each repeat runs both builds back to back, in alternating order, so that
+      # a slower or faster spell of the shared runner hits both alike. Only a
+      # failure of the build under test fails the job.
       - name: Run the end-to-end tests
-        # Inputs are empty on pull_request.
-        run: E2E_PREBUILT="${E2E_OUT}/bin" ./scripts/run-collector-e2e.sh --events "${EVENTS:-200000}"
+        run: |
+          [[ "${REPEAT}" =~ ^[1-9][0-9]?$ ]] || { echo "::error::repeat must be 1 to 99, got '${REPEAT}'"; exit 1; }
+          main_out="${RUNNER_TEMP}/e2e-main"
+          : >"${E2E_OUT}/results-all.jsonl"
+          rc=0
+          for r in $(seq "${REPEAT}"); do
+            order=(this main)
+            [[ $((r % 2)) -eq 1 ]] || order=(main this)
+            [[ -x "${main_out}/bin/otelcol-e2e" ]] || order=(this)
+            for build in "${order[@]}"; do
+              echo "::group::repeat ${r}: ${build}"
+              if [[ "${build}" == this ]]; then
+                E2E_PREBUILT="${E2E_OUT}/bin" ./scripts/run-collector-e2e.sh --events "${EVENTS:-200000}" || rc=1
+                cat "${E2E_OUT}/results.jsonl" >>"${E2E_OUT}/results-all.jsonl"
+              else
+                CONTRIB_REF=main DATASET_GO_DIR="${GITHUB_WORKSPACE}/dataset-go-main" E2E_OUT="${main_out}" \
+                  E2E_PREBUILT="${main_out}/bin" ./scripts/run-collector-e2e.sh --events "${EVENTS:-200000}" ||
+                  echo "::warning::dataset-go main with contrib main failed in repeat ${r}"
+                cat "${main_out}/results.jsonl" >>"${E2E_OUT}/results-main.jsonl"
+              fi
+              echo "::endgroup::"
+            done
+            [[ ${rc} -eq 0 ]] || break
+          done
+          exit "${rc}"
       - name: Summary
         if: ${{ always() }}
         run: |
-          results="${E2E_OUT}/results.jsonl"
+          results="${E2E_OUT}/results-all.jsonl"
           {
             echo "## Collector end to end"
             echo
             echo "contrib: \`${CONTRIB_REPO:-upstream}\` \`${CONTRIB_REF:-main}\`, dataset-go: \`${DATASET_GO_REF:-${GITHUB_REF_NAME}}\`"
             echo
             if [[ -s "${results}" ]]; then
-              echo "| input | scenario | verdict | events | failed requests | seconds | events/s | MB/s | reason |"
-              echo "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |"
-              jq -r '"| \(.input) | \(.scenario) | \(.verdict) | \(.events)/\(.events_expected) | \(.failures) | \(.seconds) | \(.events_per_s) | \(.mb_per_s) | \(.reason) |"' "${results}"
+              echo "| input | scenario | verdict | events | failed requests | seconds | events/s | MB/s | collector CPU s | reason |"
+              echo "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | --- |"
+              jq -r '"| \(.input) | \(.scenario) | \(.verdict) | \(.events)/\(.events_expected) | \(.failures) | \(.seconds) | \(.events_per_s) | \(.mb_per_s) | \(if .collector_cpu_ms == null then "–" else .collector_cpu_ms / 1000 end) | \(.reason) |"' "${results}"
               echo
               jq -r 'select(input_line_number == 1) | "contrib SHA `\(.contrib_sha)`, dataset-go SHA `\(.dataset_go_sha)`"' "${results}"
+              main="${E2E_OUT}/results-main.jsonl"
+              if [[ -s "${main}" ]]; then
+                echo
+                echo "### Performance against dataset-go main with contrib main"
+                echo
+                echo "Medians over ${REPEAT} repeats; \`scripts/compare-collector-e2e.sh\` explains how to read them."
+                echo
+                ./scripts/compare-collector-e2e.sh "${main}" "${results}" main "this run" || echo "The comparison failed, see the job log."
+                echo
+                jq -r 'select(input_line_number == 1) | "main: contrib SHA `\(.contrib_sha)`, dataset-go SHA `\(.dataset_go_sha)`"' "${main}"
+              fi
             else
               echo "No results, see the job log."
             fi
@@ -149,4 +226,8 @@ jobs:
             !${{ env.E2E_OUT }}/bin
             !${{ env.E2E_OUT }}/otelcol
             !${{ env.E2E_OUT }}/*/input-*.log
+            ${{ runner.temp }}/e2e-main
+            !${{ runner.temp }}/e2e-main/bin
+            !${{ runner.temp }}/e2e-main/otelcol
+            !${{ runner.temp }}/e2e-main/*/input-*.log
           if-no-files-found: warn

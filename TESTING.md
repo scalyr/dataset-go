@@ -15,7 +15,7 @@ Where the tests are, how to run them, and what CI runs. The rules for writing te
 | Benchmarks | `*_bench_test.go` | `make bench`, `make bench-compare BASE=main` | Benchmarks (informational) |
 | Stress test | `examples/stress` | `make stress-test` | Stress Tests |
 | Consumer tests | contrib's `exporter/datasetexporter`, with this checkout `replace`d in | `make test-otel-contrib` (network) | OTel Contrib Tests |
-| Collector end to end | a collector built with contrib's `datasetexporter` (any branch, SHA or PR) and a dataset-go ref, against `examples/dummy-server`; `scripts/run-collector-e2e.sh`, `e2e/collector/` | `make test-collector-e2e` (network) | Collector E2E (manual, and on PRs that change the e2e) |
+| Collector end to end | a collector built with contrib's `datasetexporter` (any branch, SHA or PR) and a dataset-go ref, against `examples/dummy-server`, with a performance comparison against dataset-go and contrib `main`; `scripts/run-collector-e2e.sh`, `scripts/compare-collector-e2e.sh`, `e2e/collector/` | `make test-collector-e2e` (network) | Collector E2E (manual, and on PRs that change the e2e) |
 | End to end against DataSet | `examples/client` and `scripts/run-example-client.sh` | needs `SCALYR_SERVER`, `SCALYR_WRITELOG_TOKEN`, `SCALYR_READLOG_TOKEN` | DataSet E2E |
 
 `make check` runs lint, govulncheck, the script tests, `make test`, the example builds and tests,

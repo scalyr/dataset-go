@@ -194,7 +194,10 @@ It runs four times: the logs come either from
 everything, or starts with a 530 outage and recovers. The collector configs are
 in [`e2e/collector/`](e2e/collector). `--input`, `--scenario` and `--events`
 pick one run; the script's header lists the settings. Each run appends a JSON
-line with the counts, throughput and SHAs to `e2e-out/results.jsonl`.
+line with the counts, throughput and SHAs to `e2e-out/results.jsonl`, on Linux
+also with the collector's CPU time and peak RSS.
+[`compare-collector-e2e.sh`](scripts/compare-collector-e2e.sh) compares two
+such files.
 
 The [`collector-e2e`](.github/workflows/collector-e2e.yaml) workflow runs it on
 demand, for a contrib change or a dataset-go branch (and, against contrib
@@ -207,8 +210,16 @@ gh workflow run collector-e2e.yaml -f contrib_ref=53714
 gh workflow run collector-e2e.yaml -f dataset_go_ref=my-branch
 ```
 
-Its job summary shows a table of the runs, and the artifact holds the
-collector and server logs.
+It also builds dataset-go `main` with contrib `main`, from the same scripts
+and configs, runs both builds in turn on the same runner (`repeat`, default 5,
+times each), and compares them in the job summary: per run, the median
+events/s, collector CPU time, peak RSS, requests and compressed bytes, the
+change, and the spread between repeats. A change within that spread is noise,
+and the shared runner makes events/s the noisiest; CPU time and RSS are
+steadier. `-f compare=false` skips the second build, and so does a run that
+already tests both `main`s. Only the build under test can fail the job. The
+summary also lists every run, and the artifact holds the collector and server
+logs and the results of both builds.
 
 ### Automated updates
 

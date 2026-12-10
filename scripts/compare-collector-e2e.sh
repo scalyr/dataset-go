@@ -1,0 +1,90 @@
+#!/usr/bin/env bash
+# Copyright 2026 SentinelOne, Inc.
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#      http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+#
+# Compares the performance in two sets of scripts/run-collector-e2e.sh results
+# and prints a markdown table: per input and scenario, the median of each metric
+# over the passing runs, the change from BASE to NEW, the noise, and how many
+# runs passed on each side (only those are counted).
+#
+# Usage: scripts/compare-collector-e2e.sh BASE.jsonl NEW.jsonl [BASE_LABEL NEW_LABEL]
+#
+# Each file holds the results.jsonl lines of one or more repeats. The noise of
+# a metric is the larger of the two spreads, (max - min) / median, so a change
+# within it is not told apart from chance. A change beyond it is named better or
+# worse. With one repeat per side there is no spread, so every change counts.
+#
+# The collector's CPU time and peak RSS vary far less between runs than the
+# wall-clock events/s, which the shared runner's other load also moves. The
+# outage scenario's time is mostly the outage itself. requests and compressed MB
+# change only when the batching or the payload does.
+
+set -euo pipefail
+
+die() {
+  echo "compare-collector-e2e: $*" >&2
+  exit 1
+}
+
+[[ $# -eq 2 || $# -eq 4 ]] || die "usage: $0 BASE.jsonl NEW.jsonl [BASE_LABEL NEW_LABEL]"
+base="$1" new="$2" base_label="${3:-base}" new_label="${4:-new}"
+for f in "${base}" "${new}"; do
+  [[ -s "${f}" ]] || die "${f} is missing or empty"
+  jq -e -s 'all(.[]; type == "object" and has("input") and has("scenario") and has("verdict"))' "${f}" >/dev/null 2>&1 ||
+    die "${f} is not run-collector-e2e.sh results (JSON lines with input, scenario and verdict)"
+done
+
+jq -n -r --slurpfile b "${base}" --slurpfile n "${new}" --arg bl "${base_label}" --arg nl "${new_label}" '
+  def median: sort | if length == 0 then null
+    elif length % 2 == 1 then .[length / 2 | floor]
+    else (.[length / 2 - 1] + .[length / 2]) / 2 end;
+  # (max - min) / median, in percent; 0 for fewer than two values.
+  def spread: if length < 2 then 0 else (median) as $m
+    | if $m == 0 then 0 else (max - min) / $m * 100 end end;
+  def r1: . * 10 | round / 10;
+  def fmt: if . == null then "–"
+    elif . >= 100 then round | tostring
+    else . * 100 | round / 100 | tostring end;
+  def values($rows; $run; $k): [$rows[] | select(.verdict == "pass" and "\(.input)-\(.scenario)" == $run)
+    | .[$k] | select(type == "number")];
+  # key, label, scale, whether higher is better
+  [["events_per_s", "events/s", 1, true],
+   ["collector_cpu_ms", "collector CPU s", 0.001, false],
+   ["collector_peak_rss_kb", "collector peak RSS MB", (1 / 1024), false],
+   ["requests", "requests", 1, false],
+   ["bytes_compressed", "compressed MB", (1 / 1048576), false]] as $metrics
+  | ([$b[], $n[]] | map("\(.input)-\(.scenario)") | unique) as $runs
+  | "| run | metric | \($bl) | \($nl) | change | noise | passing runs |",
+    "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+    ($runs[] as $run
+      | ([$b[] | select("\(.input)-\(.scenario)" == $run and .verdict == "pass")] | length) as $bc
+      | ([$n[] | select("\(.input)-\(.scenario)" == $run and .verdict == "pass")] | length) as $nc
+      | $metrics[] as [$k, $label, $scale, $higher]
+      | values($b; $run; $k) as $bv | values($n; $run; $k) as $nv
+      | select(($bv | length) + ($nv | length) > 0)
+      | ($bv | median) as $bm | ($nv | median) as $nm
+      | ([($bv | spread), ($nv | spread)] | max) as $noise
+      | (if $bm == null or $nm == null or $bm == 0 then null else ($nm - $bm) / $bm * 100 end) as $d
+      | (if $d == null then "–"
+         else (if $d > 0 then "+" else "" end) + ($d | r1 | tostring) + "%"
+           + (if ($d | fabs) <= $noise or ($d | r1) == 0 then ""
+              elif ($d > 0) == $higher then " better" else " worse" end) end) as $change
+      | "| \($run) | \($label) | \(if $bm == null then null else $bm * $scale end | fmt) | \(if $nm == null then null else $nm * $scale end | fmt) | \($change) | \($noise | r1)% | \($bc) / \($nc) |"),
+    # A run that never passed has no row above, so name every failure here.
+    ([[$bl, $b], [$nl, $n]][] as [$label, $rows] | $runs[] as $run
+      | [$rows[] | select("\(.input)-\(.scenario)" == $run)] as $all
+      | ($all | map(select(.verdict != "pass")) | length) as $failed
+      | select($failed > 0)
+      | "\n\($run): \($failed) of \($all | length) runs failed in \($label) and are not counted.")
+'
