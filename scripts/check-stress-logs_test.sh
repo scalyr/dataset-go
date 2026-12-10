@@ -202,10 +202,11 @@ done
 # --- conformance: CI runs this script after the stress steps, with the events they use ---
 wf="${repo}/.github/workflows/stress-tests.yaml"
 events=$(grep -ho 'run-stress-test\.sh [0-9][0-9]*' "${wf}" | awk '{print $2}' | sort -u)
-if [[ "${events}" == "10000" ]] && grep -q 'check-stress-logs\.sh' "${wf}"; then
-  pass "stress-tests.yaml runs check-stress-logs.sh, whose default EVENTS match its stress steps"
+# Match the step's own run line (the script name is also in the skip-path list), with the stress steps' count.
+if [[ -n "${events}" && "${events}" != *$'\n'* ]] && grep -qE "^ +run: \./scripts/check-stress-logs\.sh examples/stress ${events}\$" "${wf}"; then
+  pass "a stress-tests.yaml step runs check-stress-logs.sh with the event count of the stress steps"
 else
-  fail "stress-tests.yaml runs check-stress-logs.sh, whose default EVENTS match its stress steps" "events=${events}"
+  fail "a stress-tests.yaml step runs check-stress-logs.sh with the event count of the stress steps" "events=${events}"
 fi
 
 echo
