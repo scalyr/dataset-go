@@ -75,6 +75,7 @@ test-scripts: ## Test the shell scripts in scripts/
 	./scripts/next-release_test.sh
 	./scripts/bump-version_test.sh
 	./scripts/run-stress-test_test.sh
+	./scripts/check-stress-logs_test.sh
 	./scripts/test-otel-contrib_test.sh
 	./scripts/run-collector-e2e_test.sh
 	./scripts/run-example-client_test.sh

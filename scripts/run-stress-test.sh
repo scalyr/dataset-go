@@ -25,12 +25,14 @@ usage() {
 
 cd "$(dirname "$0")/../examples/stress"
 
-rm -fv stress
-go build -race -o stress
-ls -l stress
+# Give the binary its native name (stress.exe on Windows; GOEXE is empty elsewhere).
+exe="stress$(go env GOEXE)"
+rm -fv "${exe}"
+go build -race -o "${exe}"
+ls -l "${exe}"
 
 echo "Run stress test for ${EVENTS} events and ${BUCKETS} buckets"
-./stress \
+"./${exe}" \
   --events="${EVENTS}" \
   --buckets="${BUCKETS}" \
   --sleep=10ms 2>&1 | tee "out-${EVENTS}-${BUCKETS}.log"

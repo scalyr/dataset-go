@@ -21,6 +21,12 @@ Where the tests are, how to run them, and what CI runs. The rules for writing te
 `make check` runs lint, govulncheck, the script tests, `make test`, the example builds and tests,
 and `make test-otel-contrib`. Run it before you open a PR.
 
+`Stress Tests` runs on Linux, macOS and Windows, with `bash` as the job's default shell (Git Bash on Windows; the
+default there is `pwsh`, which cannot run the `.sh`). `examples/stress` exits 0 even when events are dropped, so
+`scripts/check-stress-logs.sh` runs after the two scenarios and fails the job unless the last `Transfer Stats` line of
+each has `successRate` 1 and the last row of each `log-*.log` has all events processed and `EvBroken` and
+`EvDropped` at 0. A run that executed nothing cannot pass.
+
 ## Fuzz targets
 
 Go runs the seed corpus of a fuzz target as an ordinary test, so `make test` and `make test-unit` cover the seeds.
