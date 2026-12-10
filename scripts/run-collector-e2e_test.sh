@@ -37,16 +37,20 @@ prebuilt="${work}/prebuilt"
 mkdir -p "${prebuilt}" "${work}/bin"
 cat >"${prebuilt}/dummy-server" <<'EOF'
 #!/usr/bin/env bash
+# The trap first: the driver may send TERM as soon as the process exists.
+trap 'exit 0' TERM
 echo "dummy-server $*" >>"${CALL_LOG}"
 echo "dummy-server: listening on 127.0.0.1:1" >&2
-trap 'exit 0' TERM
 while :; do sleep 0.1; done
 EOF
 cat >"${prebuilt}/otelcol-e2e" <<'EOF'
 #!/usr/bin/env bash
+trap 'exit ${FAKE_COL_RC:-0}' TERM
+# Only now may the driver see the events and send TERM (see the fake curl):
+# a TERM before the trap above would kill bash with 143.
+: >"${CALL_LOG}.colready"
 echo "otelcol-e2e $*" >>"${CALL_LOG}"
 [[ -z "${FAKE_COL_EARLY:-}" ]] || exit 3
-trap 'exit ${FAKE_COL_RC:-0}' TERM
 while :; do sleep 0.1; done
 EOF
 cat >"${prebuilt}/telemetrygen" <<'EOF'
@@ -67,8 +71,11 @@ cat >"${work}/bin/curl" <<'EOF'
 url="${*: -1}"
 echo "curl ${url}" >>"${CALL_LOG}"
 case "${url}" in
-*/stats) printf '{"requests":%d,"failures":%d,"events":%d,"bytesCompressed":100,"bytesRaw":2097152}\n' \
-  "$((${FAKE_FAILURES:-0} + 1))" "${FAKE_FAILURES:-0}" "${FAKE_EVENTS:-0}" ;;
+*/stats)
+  events=0
+  [[ -e "${CALL_LOG}.colready" ]] && events="${FAKE_EVENTS:-0}"
+  printf '{"requests":%d,"failures":%d,"events":%d,"bytesCompressed":100,"bytesRaw":2097152}\n' \
+    "$((${FAKE_FAILURES:-0} + 1))" "${FAKE_FAILURES:-0}" "${events}" ;;
 */params*) echo '{}' ;;
 *) exit 7 ;;
 esac
@@ -78,7 +85,7 @@ chmod +x "${prebuilt}"/* "${work}/bin/curl"
 # run [ARGS...] : runs the script on the fakes; sets out, rc, calls, results.
 run() {
   : >"${work}/calls.log"
-  rm -rf "${work}/out"
+  rm -rf "${work}/out" "${work}/calls.log.colready"
   out=$(PATH="${work}/bin:${PATH}" CALL_LOG="${work}/calls.log" E2E_PREBUILT="${E2E_PREBUILT-${prebuilt}}" \
     E2E_OUT="${work}/out" E2E_OUTAGE_S="${E2E_OUTAGE_S:-1}" E2E_TIMEOUT_S="${E2E_TIMEOUT_S:-20}" \
     "${script}" "$@" 2>&1)
