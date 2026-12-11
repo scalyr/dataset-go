@@ -55,6 +55,9 @@ jobs:
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: ${{ needs.versions.outputs.primary }}
+          # The runner image caches a toolchain that can lag a Go security release,
+          # and govulncheck then fails on the standard library.
+          check-latest: true
           cache: true
       # The PR checkout is the merge commit, so comparing it with the base
       # branch's tip measures exactly what the PR changes.

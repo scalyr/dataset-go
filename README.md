@@ -108,6 +108,11 @@ make sure that happens within a day. A new Go release can therefore turn a
 nightly run red without any code change. `make go-versions` prints the current
 values, and `make test-scripts` runs the script's tests.
 
+`setup-go` runs with `check-latest: true`, so a spec such as `1.27` installs the
+newest patch release, not the older one the runner image has cached. Without it,
+the run after a Go security release tests a standard library that `govulncheck`
+flags, and fails until the image catches up.
+
 ### Benchmarks
 
 `make bench` runs the Go benchmarks for the hot path (`ns/op`, `B/op`, `allocs/op`) in under a
