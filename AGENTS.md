@@ -135,7 +135,8 @@ Run `make help` for the full list. These are the targets that matter:
 | ----------------------------- | --------------------------------------------------------------------------- |
 | `make test-unit`              | Run the fast feedback loop: all packages, `-race`, no `long_running` tests  |
 | `make test`                   | Run all tests, including the `long_running` ones (as CI does)               |
-| `make lint`                   | Run the pre-commit hooks: Go linters and formatters, shellcheck, actionlint, zizmor, schema checks |
+| `make lint`                   | Run the pre-commit hooks: Go linters and formatters, shellcheck, actionlint, zizmor, schema checks, pin check |
+| `make check-pins`             | Check that every dependency CI fetches is pinned by hash (also a pre-commit hook and a CI step) |
 | `make test-scripts`           | Run the tests for the shell scripts in `scripts/`                           |
 | `make stress-test`            | Stress test the library through `examples/stress` (takes a few minutes)     |
 | `make fuzz FUZZ=FuzzAddBundle FUZZTIME=30s` | Fuzz one target (`make fuzz-targets` lists them) with `-race` and `FUZZ_PARALLEL=4` workers (memory grows with them); a crash is saved under `testdata/fuzz/` |
@@ -154,6 +155,14 @@ and the pinned tools. Every hook runs a pinned tool: Python tools from `uv.lock`
 and Go tools from `tools/go.mod` (`scripts/go-tool.sh`). Add a new tool the same way, not
 as a remote hook repo or a binary from `PATH`. `scripts/install-dev-tools_test.sh` enforces this.
 GitHub Actions are pinned to commit SHAs with a `# vX.Y.Z` comment, and `zizmor` rejects tag pins.
+Pin every other dependency by hash as well: a container image by `@sha256:` digest, a Go tool in
+`tools/go.mod` (not `go run pkg@version`), a downloaded binary by its checksum. `scripts/check-pins.sh`
+fails CI on an action without a SHA, an image without a digest, a setup-uv step without `version` and
+`checksum`, and a `go run|install PKG@VERSION`. It cannot verify a `curl`/`wget` download, so it
+fails on every such line in workflows, the `Makefile` and scripts unless the line ends in
+`# check-pins: allow <reason>`: verify the checksum of anything you download, then give the reason.
+The Go toolchains, the contrib checkout and the collector builder are chosen at run time (README ->
+"Automated updates").
 
 ## Tests
 
