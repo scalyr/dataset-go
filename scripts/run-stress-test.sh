@@ -25,6 +25,12 @@ usage() {
 
 cd "$(dirname "$0")/../examples/stress"
 
+# examples/stress is a module of its own (`replace` ../..), and Dependabot does
+# not bump its indirect requirements. Once the root module moves a dependency,
+# `go build` stops with "updates to go.mod needed", so tidy first, as
+# `make build-examples` does. This changes go.mod and go.sum only in the checkout.
+go mod tidy
+
 # Give the binary its native name (stress.exe on Windows; GOEXE is empty elsewhere).
 exe="stress$(go env GOEXE)"
 rm -fv "${exe}"

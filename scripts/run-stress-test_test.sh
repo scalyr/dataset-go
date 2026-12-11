@@ -27,12 +27,20 @@ fail() {
 
 # Fake `go`: `go build -race -o NAME` writes a stub that records its args, and
 # `go env GOEXE` prints STUB_GOEXE (like `.exe` on Windows, empty elsewhere).
-# With STUB_BUILD_FAIL set, the build fails and writes nothing.
+# With STUB_BUILD_FAIL set, the build fails and writes nothing. `go mod tidy`
+# fails with STUB_TIDY_FAIL set. Every call is appended to go-calls.txt in the
+# directory it ran in, as "SUBCOMMAND".
 mkdir -p "${work}/bin"
 cat >"${work}/bin/go" <<'EOF'
 #!/usr/bin/env bash
 if [[ "$1" == env && "$2" == GOEXE ]]; then echo "${STUB_GOEXE:-}"; exit 0; fi
+if [[ "$1" == mod && "$2" == tidy ]]; then
+  echo tidy >>go-calls.txt
+  [[ -z "${STUB_TIDY_FAIL:-}" ]] || { echo "fake go: tidy failed" >&2; exit 1; }
+  exit 0
+fi
 [[ "$1" == build ]] || { echo "fake go: unexpected: $*" >&2; exit 2; }
+echo build >>go-calls.txt
 [[ -z "${STUB_BUILD_FAIL:-}" ]] || { echo "fake go: build failed" >&2; exit 1; }
 out=""
 while [[ $# -gt 0 ]]; do
@@ -104,6 +112,24 @@ if [[ ${rc} -eq 3 && "${out}" == *"stub stress output"* ]]; then
   pass "the stress binary's exit status is propagated"
 else
   fail "the stress binary's exit status is propagated" "rc=${rc} out=${out}"
+fi
+
+# --- seam: go.mod is tidied in examples/stress before the build ---
+t=$(new_tree tidy-first)
+run "${t}" 10 10
+if [[ ${rc} -eq 0 && "$(tr '\n' ' ' <"${t}/examples/stress/go-calls.txt")" == "tidy build " ]]; then
+  pass "go mod tidy runs in examples/stress, before go build"
+else
+  fail "go mod tidy runs in examples/stress, before go build" "rc=${rc} calls=$(cat "${t}/examples/stress/go-calls.txt" 2>&1) out=${out}"
+fi
+
+# --- sad: a failing tidy fails the script, with no build and no stress run ---
+t=$(new_tree tidy-fails)
+STUB_TIDY_FAIL=1 run "${t}" 10 10
+if [[ ${rc} -ne 0 && "${out}" == *"tidy failed"* && "$(cat "${t}/examples/stress/go-calls.txt")" == tidy && ! -e "${t}/examples/stress/args.txt" ]]; then
+  pass "a failing go mod tidy fails the script before building"
+else
+  fail "a failing go mod tidy fails the script before building" "rc=${rc} out=${out}"
 fi
 
 # --- sad: a failing build fails the script, and no stress run happens ---
