@@ -28,8 +28,8 @@ fail() {
 # Fake `go`: `go build -race -o NAME` writes a stub that records its args, and
 # `go env GOEXE` prints STUB_GOEXE (like `.exe` on Windows, empty elsewhere).
 # With STUB_BUILD_FAIL set, the build fails and writes nothing. `go mod tidy`
-# fails with STUB_TIDY_FAIL set. Every call is appended to go-calls.txt in the
-# directory it ran in, as "SUBCOMMAND".
+# fails with STUB_TIDY_FAIL set. Every call appends one line, `tidy` or `build`,
+# to go-calls.txt in the directory it ran in.
 mkdir -p "${work}/bin"
 cat >"${work}/bin/go" <<'EOF'
 #!/usr/bin/env bash

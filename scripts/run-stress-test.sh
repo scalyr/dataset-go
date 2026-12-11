@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
 # Builds examples/stress and runs it against an in-process fake DataSet server.
+# Runs `go mod tidy` there first, which rewrites its go.mod and go.sum.
 #
 # Usage: scripts/run-stress-test.sh [EVENTS] [BUCKETS]
 #   EVENTS  - positive integer (default 10000)
