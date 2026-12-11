@@ -166,9 +166,18 @@ for f in ${workflows[@]+"${workflows[@]}"} ${others[@]+"${others[@]}"}; do
   while IFS= read -r entry; do
     n=${entry%%:*} line=${entry#*:}
     # Delete the phrases that only name the tool, then test what is left, so a
-    # real download on the same line is still found.
-    rest=$(sed -E 's/(command[[:space:]]+-v|which|type)[[:space:]]+(curl|wget)//g; s/(^|[^[:alnum:]_])for[[:space:]]+[A-Za-z_]+[[:space:]]+in[^;]*;//g' <<<"${line}")
-    grep -Eq '(^|[^[:alnum:]_.-])(curl|wget)[[:space:]]+[^[:space:]]' <<<"${rest}" || continue
+    # real download on the same line is still found. A `which|command -v|type`
+    # phrase goes only when nothing runs its result (it ends the line or is
+    # followed by ; & | >), and a `for` list only when it holds plain words.
+    tool='(command[[:space:]]+-v|which|type([[:space:]]+-P)?)[[:space:]]+(curl|wget)'
+    rest=$(sed -E \
+      -e "s/(^|[^[:alnum:]_-])${tool}([[:space:]]*([;&|>]|\$))/\\1\\5/g" \
+      -e 's/(^|[^[:alnum:]_])for[[:space:]]+[A-Za-z_]+[[:space:]]+in([[:space:]]+[A-Za-z0-9_.-]+)+[[:space:]]*;//g' <<<"${line}")
+    # `"$(which curl)" -o t URL` runs what the substitution found.
+    if ! grep -Eq '(^|[^[:alnum:]_.-])(curl|wget)[[:space:]]+[^[:space:]]' <<<"${rest}" &&
+      ! grep -Eq '\$\((command[[:space:]]+-v|which|type([[:space:]]+-P)?)[[:space:]]+(curl|wget)\)"?[[:space:]]+[^][:space:];&|)]' <<<"${line}"; then
+      continue
+    fi
     report "${rel}:${n}: \`curl\`/\`wget\` cannot be checked for a pin; verify what it downloads by checksum (or say why nothing needs it) and end the line with \`# check-pins: allow <reason>\`"
   done < <(grep -nE '(curl|wget)' "${f}" |
     grep -vE '^[0-9]+:[[:space:]]*#|# check-pins: allow [^[:space:]]' || true)

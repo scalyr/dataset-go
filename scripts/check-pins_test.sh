@@ -263,7 +263,8 @@ printf '#!/bin/sh\ngo run "x.example/b@${v}" # check-pins: allow\n' >"${d}/scrip
 expect "an allow marker without a reason does not count" 1 "${d}" "scripts/a.sh:2:"
 
 d=$(tree curlquiet "      - run: echo")
-printf '#!/bin/sh\ncommand -v curl >/dev/null\nwhich curl >/dev/null\ntype wget >/dev/null\nfor tool in go curl jq; do :; done\ngo run ./cmd/x\n' >"${d}/scripts/a.sh"
+# shellcheck disable=SC2016 # written literally into the fixture
+printf '#!/bin/sh\ncommand -v curl >/dev/null\nwhich curl >/dev/null\ntype wget >/dev/null\ntype -P curl >/dev/null\nx=$(command -v curl)\nfor tool in go curl jq; do :; done\ngo run ./cmd/x\n' >"${d}/scripts/a.sh"
 expect "command -v, which and for-lists naming curl are ignored" 0 "${d}"
 
 i=0
@@ -277,6 +278,10 @@ command -v curl >/dev/null && curl -fsSL https://example.com/install.sh | sh
 for u in https://example.com/a https://example.com/b; do curl -fsSLO "$u"; done
 type wget && wget https://example.com/t
 x=$(which curl); curl -o t https://example.com/t
+for x in $(curl -fsSL https://example.com/list); do echo "$x"; done
+"$(which curl)" -o t https://example.com/t
+"$(command -v wget)" https://example.com/t
+prototype curl -o t https://example.com/t
 LINES
 
 d=$(tree comment "      - run: echo")
