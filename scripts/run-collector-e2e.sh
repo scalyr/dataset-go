@@ -153,8 +153,9 @@ else
   echo "Building telemetrygen from the contrib checkout"
   (cd "${contrib}/cmd/telemetrygen" && go build -o "${bin}/telemetrygen" .)
   echo "Building dummy-server and logs-generator"
-  (cd "${root}/examples/dummy-server" && go build -o "${bin}/dummy-server" .)
-  (cd "${root}/examples/logs-generator" && go build -o "${bin}/logs-generator" .)
+  # Tidied first, see scripts/run-stress-test.sh.
+  (cd "${root}/examples/dummy-server" && go mod tidy && go build -o "${bin}/dummy-server" .)
+  (cd "${root}/examples/logs-generator" && go mod tidy && go build -o "${bin}/logs-generator" .)
 fi
 command -v jq >/dev/null || die "jq is needed to write the results"
 for b in otelcol-e2e telemetrygen dummy-server logs-generator; do

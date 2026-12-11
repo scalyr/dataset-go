@@ -92,7 +92,7 @@ chmod +x "${prebuilt}"/* "${work}/bin/curl"
 # run [ARGS...] : runs the script on the fakes; sets out, rc, calls, results.
 run() {
   : >"${work}/calls.log"
-  rm -rf "${work}/out" "${work}/calls.log.colready"
+  rm -rf "${work}/out" "${work}/calls.log.colready" "${work}/calls.log.tidied"
   out=$(PATH="${work}/bin:${PATH}" CALL_LOG="${work}/calls.log" E2E_PREBUILT="${E2E_PREBUILT-${prebuilt}}" \
     E2E_OUT="${work}/out" E2E_OUTAGE_S="${E2E_OUTAGE_S:-1}" E2E_TIMEOUT_S="${E2E_TIMEOUT_S:-20}" \
     "${script}" "$@" 2>&1)
@@ -371,6 +371,9 @@ cat >"${work}/bin/go" <<'EOF'
 #!/usr/bin/env bash
 echo "go $*" >>"${CALL_LOG}"
 case "$1" in
+mod)
+  echo "${PWD}" >>"${CALL_LOG}.tidied"
+  [[ -z "${STUB_TIDY_FAIL:-}" ]] || { echo "fake go: tidy failed" >&2; exit 1; } ;;
 run)
   cfg="${*: -1}"
   cp "${cfg}" "${CALL_LOG}.manifest"
@@ -383,6 +386,8 @@ EOF
 chmod +x "${work}/bin/go"
 contrib_dir="${work}/contrib"
 E2E_PREBUILT="" CONTRIB_REPO="file://${upstream}" CONTRIB_DIR="${contrib_dir}" run --build-only
+tidied=$(cat "${work}/calls.log.tidied" 2>/dev/null)
+tidy_calls=${calls}
 manifest=$(cat "${work}/calls.log.manifest" 2>/dev/null)
 contrib_real="$(cd "${contrib_dir}" 2>/dev/null && pwd -P)"
 if [[ ${rc} -eq 0 && "${calls}" == *"go run go.opentelemetry.io/collector/cmd/builder@v0.9.9 --config"* &&
@@ -419,6 +424,22 @@ if [[ "${calls}" == *"go build -o ${work}/out/bin/telemetrygen"* && "${calls}" !
   pass "--build-only builds telemetrygen from the checkout and runs nothing"
 else
   fail "--build-only builds telemetrygen from the checkout and runs nothing" "calls=${calls}"
+fi
+
+# --- seam: the example modules are tidied before they are built ---
+if [[ "${tidied}" == *"/examples/dummy-server"$'\n'*"/examples/logs-generator" &&
+  "${tidy_calls}" == *"go mod tidy"*"go build -o ${work}/out/bin/dummy-server"*"go mod tidy"*"go build -o ${work}/out/bin/logs-generator"* ]]; then
+  pass "dummy-server and logs-generator are tidied, each before its build"
+else
+  fail "dummy-server and logs-generator are tidied, each before its build" "tidied=${tidied} calls=${tidy_calls}"
+fi
+
+# --- sad: a failing go mod tidy fails the build before the examples are built ---
+STUB_TIDY_FAIL=1 E2E_PREBUILT="" CONTRIB_REPO="file://${upstream}" CONTRIB_DIR="${contrib_dir}" run --build-only
+if [[ ${rc} -ne 0 && "${out}" == *"tidy failed"* && "${calls}" != *"go build -o ${work}/out/bin/dummy-server"* ]]; then
+  pass "a failing go mod tidy fails the build before the example is built"
+else
+  fail "a failing go mod tidy fails the build before the example is built" "rc=${rc} out=${out} calls=${calls}"
 fi
 
 # --- sad: a component that contrib's builder config lacks fails the build ---
