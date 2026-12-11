@@ -28,9 +28,13 @@
 # - No `go run|install PKG@VERSION`: put the tool into tools/go.mod, whose
 #   go.sum pins it by hash, and run it with scripts/go-tool.sh. A line whose
 #   version cannot live in go.mod (it comes from a checkout at run time) ends
-#   in `# check-pins: allow <reason>`. `go -C DIR` and flags before PKG count.
-# - No `curl` / `wget` unless the line ends in `# check-pins: allow <reason>`:
-#   a download needs its checksum verified, which this script cannot see.
+#   in `# check-pins: allow <reason>`. Any line with `go`, later `run` or
+#   `install`, and later still a `host.tld/path...@` token counts, so flags
+#   with their own value (`-mod mod`, `-ldflags "-s -w"`) are covered.
+# - No `curl` / `wget` (bare or by path) followed by any argument unless the
+#   line ends in `# check-pins: allow <reason>`: a download needs its checksum
+#   verified, which this script cannot see. `command -v curl`, `which curl` and
+#   `for t in go curl jq` are not downloads and are ignored.
 #
 # Go modules (go.sum) and Python tools (uv.lock) are pinned by hash already.
 #
@@ -155,14 +159,14 @@ for f in ${workflows[@]+"${workflows[@]}"} ${others[@]+"${others[@]}"}; do
   while IFS= read -r entry; do
     n=${entry%%:*} line=${entry#*:}
     report "${rel}:${n}: \`go run/install PKG@VERSION\` is pinned by version only; add the tool to tools/go.mod and run it with scripts/go-tool.sh"
-  done < <(grep -nE '(^|[^[:alnum:]_])go([[:space:]]+-C(=|[[:space:]]+)[^[:space:]]+)?[[:space:]]+(run|install)([[:space:]]+-[^[:space:]]+)*[[:space:]]+[^-[:space:]][^[:space:]]*@' "${f}" |
+  done < <(grep -nE '(^|[^[:alnum:]_])go[[:space:]]+(.*[[:space:]])?(run|install)[[:space:]]+(.*[[:space:]"'\''])?[[:alnum:].-]+\.[a-z]+/[^[:space:]"'\'']*@' "${f}" |
     grep -vE '^[0-9]+:[[:space:]]*#|# check-pins: allow [^[:space:]]' || true)
 
   while IFS= read -r entry; do
     n=${entry%%:*} line=${entry#*:}
     report "${rel}:${n}: \`curl\`/\`wget\` cannot be checked for a pin; verify what it downloads by checksum (or say why nothing needs it) and end the line with \`# check-pins: allow <reason>\`"
-  done < <(grep -nE '(^|[^[:alnum:]_./-])(curl|wget)[[:space:]]+(-|["'\'']|\$|[a-z]+://)' "${f}" |
-    grep -vE '^[0-9]+:[[:space:]]*#|# check-pins: allow [^[:space:]]' || true)
+  done < <(grep -nE '(^|[^[:alnum:]_.-])(/[^[:space:]]*/)?(curl|wget)[[:space:]]+[^[:space:]]' "${f}" |
+    grep -vE '^[0-9]+:[[:space:]]*#|# check-pins: allow [^[:space:]]|(command[[:space:]]+-v|which|type)[[:space:]]+(curl|wget)|(^|[^[:alnum:]_])for[[:space:]]+[A-Za-z_]+[[:space:]]+in[[:space:]]' || true)
 done
 
 if [[ ${problems} -gt 0 ]]; then exit 1; fi

@@ -156,7 +156,8 @@ repos:
         name: check every dependency is pinned by hash
         entry: scripts/check-pins.sh
         language: system
-        files: ^(\.github/workflows/.*\.ya?ml|Makefile|scripts/.*\.sh)$
+        files: ^(\.github/workflows/.*\.ya?ml|Makefile|scripts/[^/]+\.sh)$
+        exclude: _test\.sh$
         pass_filenames: false
       - id: check-github-workflows
         name: validate GitHub workflows against their schema

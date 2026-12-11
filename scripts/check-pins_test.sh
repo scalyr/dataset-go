@@ -187,6 +187,20 @@ d=$(tree curlmake "      - run: make")
 printf 'get:\n\tcurl -o tool "$(URL)"\n' >"${d}/Makefile"
 expect "curl in the Makefile fails" 1 "${d}" "Makefile:2: .curl./.wget."
 
+d=$(tree curlpath "      - run: echo")
+printf '#!/bin/sh\n/usr/bin/curl -o t https://x.example/t\n' >"${d}/scripts/a.sh"
+expect "curl by absolute path fails" 1 "${d}" "scripts/a.sh:2: .curl./.wget."
+
+d=$(tree curlnoscheme "      - run: echo")
+printf '#!/bin/sh\ncurl example.com/t\n' >"${d}/scripts/a.sh"
+expect "curl with a URL without a scheme fails" 1 "${d}" "scripts/a.sh:2: .curl./.wget."
+
+d=$(tree gorunsep "      - run: go run -mod mod example.com/x@v1")
+expect "go run with a flag that takes a separate value fails" 1 "${d}" "go run/install PKG@VERSION"
+
+d=$(tree goinstallq "      - run: go install -ldflags \"-s -w\" golang.org/x/tools/cmd/goimports@latest")
+expect "go install with a quoted flag value containing a space fails" 1 "${d}" "go run/install PKG@VERSION"
+
 d=$(tree curlbare "      - run: curl -fsS http://localhost:8080/stats # check-pins: allow")
 expect "a curl line with an allow marker but no reason fails" 1 "${d}" ".curl./.wget."
 
@@ -247,6 +261,10 @@ d=$(tree allowbare "      - run: echo")
 # shellcheck disable=SC2016 # written literally into the fixture
 printf '#!/bin/sh\ngo run "x.example/b@${v}" # check-pins: allow\n' >"${d}/scripts/a.sh"
 expect "an allow marker without a reason does not count" 1 "${d}" "scripts/a.sh:2:"
+
+d=$(tree curlquiet "      - run: echo")
+printf '#!/bin/sh\ncommand -v curl >/dev/null\nwhich curl\nfor tool in go curl jq; do :; done\ngo run ./cmd/x\n' >"${d}/scripts/a.sh"
+expect "command -v, which and for-lists naming curl are ignored" 0 "${d}"
 
 d=$(tree comment "      - run: echo")
 printf '#!/bin/sh\n# e.g. go run x.example/t@v1 or docker run alpine:3\n' >"${d}/scripts/a.sh"

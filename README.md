@@ -245,10 +245,12 @@ digest, and uv by its checksum. These are the exceptions, chosen at run time:
 
 - the Go toolchains (`setup-go`, `go-version: stable` in `otel-contrib.yaml` and
   `collector-e2e.yaml`, [`scripts/go-versions.sh`](scripts/go-versions.sh)),
-  which Go verifies through its checksum database;
+  which `setup-go` downloads over HTTPS without checking a checksum (Go's
+  checksum database only covers a toolchain that `go` fetches itself through
+  `GOTOOLCHAIN`); this is left as is;
 - the contrib checkout;
-- the collector builder, whose version comes from contrib and whose hash the Go
-  checksum database verifies.
+- the collector builder (`go run builder@<version>`), whose version comes from
+  contrib and which `go` checks against the Go checksum database.
 
 [`scripts/check-pins.sh`](scripts/check-pins.sh) fails CI on an action not
 pinned to a SHA, an image without a digest, a setup-uv step without a version

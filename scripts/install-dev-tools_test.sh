@@ -222,27 +222,53 @@ for tool in ${go_hook_tools}; do
   fi
 done
 
-# Per hook block: the entry must run a pinned tool, or a script of this repo
-# (it installs nothing, and scripts/check-pins.sh checks what it fetches),
-# unless the hook is `language: fail` (it runs nothing; its entry is the error
-# message).
-unpinned=$( {
-  grep -nE '^ *repo:' "${repo_root}/.pre-commit-config.yaml" | grep -vE 'repo: *local$'
-  awk '
-    function check() {
-      if (id != "" && lang != "fail" && entry !~ /^(uv run --frozen |scripts\/go-tool\.sh |scripts\/[a-z0-9-]+\.sh( |$))/)
-        print "hook " id ": entry: " entry
-    }
-    /^ *- id:/ { check(); id = $3; entry = ""; lang = "" }
-    /^ *entry:/ { sub(/^ *entry: */, ""); entry = $0 }
-    /^ *language:/ { lang = $2 }
-    END { check() }
-  ' "${repo_root}/.pre-commit-config.yaml"
-} )
+# Per hook block: the entry must run a pinned tool, or scripts/check-pins.sh
+# (the one repo script allowed: it only reads files and installs nothing, so no
+# unpinned fetch can hide in it), unless the hook is `language: fail` (it runs
+# nothing; its entry is the error message). Prints one line per violating hook
+# of the config file given as $1.
+unpinned_hooks() {
+  {
+    grep -nE '^ *repo:' "$1" | grep -vE 'repo: *local$'
+    awk '
+      function check() {
+        if (id != "" && lang != "fail" && entry !~ /^(uv run --frozen |scripts\/go-tool\.sh |scripts\/check-pins\.sh( |$))/)
+          print "hook " id ": entry: " entry
+      }
+      /^ *- id:/ { check(); id = $3; entry = ""; lang = "" }
+      /^ *entry:/ { sub(/^ *entry: */, ""); entry = $0 }
+      /^ *language:/ { lang = $2 }
+      END { check() }
+    ' "$1"
+  }
+}
+unpinned=$(unpinned_hooks "${repo_root}/.pre-commit-config.yaml")
 if [[ -z "${unpinned}" ]]; then
   pass "every hook is local and runs a pinned tool"
 else
   fail "every hook is local and runs a pinned tool" "${unpinned}"
+fi
+# The check itself: only check-pins.sh is allowed among scripts; another script
+# that runs a fetching tool must fail.
+fixture="${work}/unpinned-config.yaml"
+cat >"${fixture}" <<'YAML'
+repos:
+  - repo: local
+    hooks:
+      - id: pins
+        entry: scripts/check-pins.sh
+        language: system
+      - id: fmt
+        entry: scripts/fmt.sh
+        language: system
+      - id: python
+        entry: uv run --frozen codespell
+        language: system
+YAML
+if [[ "$(unpinned_hooks "${fixture}")" == "hook fmt: entry: scripts/fmt.sh" ]]; then
+  pass "the pinned-entry check allows scripts/check-pins.sh and flags any other script"
+else
+  fail "the pinned-entry check allows scripts/check-pins.sh and flags any other script" "got: $(unpinned_hooks "${fixture}")"
 fi
 
 # Hooks that run a Go tool and take file names must set `require_serial: true`.
