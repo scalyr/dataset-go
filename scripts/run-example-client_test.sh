@@ -44,11 +44,19 @@ command -v jq >/dev/null || {
 mkdir -p "${work}/bin"
 # Fake `go build -o OUT .`: writes a stub client into OUT. The stub logs its
 # arguments and the env it got to CLIENT_LOG, and exits with STUB_CLIENT_EXIT.
+# `go mod tidy` appends "tidy PWD" to CLIENT_LOG.gocalls (and fails with
+# STUB_TIDY_FAIL set); the build appends "build PWD".
 cat >"${work}/bin/go" <<'EOF'
 #!/usr/bin/env bash
+if [[ "$1" == mod && "$2" == tidy ]]; then
+  echo "tidy ${PWD}" >>"${CLIENT_LOG}.gocalls"
+  [[ -z "${STUB_TIDY_FAIL:-}" ]] || { echo "fake go: tidy failed" >&2; exit 1; }
+  exit 0
+fi
 [[ "$1" == build ]] || { echo "fake go: unexpected: $*" >&2; exit 2; }
 [[ -z "${STUB_BUILD_FAIL:-}" ]] || { echo "fake go: build failed" >&2; exit 1; }
 echo "${PWD}" >"${CLIENT_LOG}.builddir"
+echo "build ${PWD}" >>"${CLIENT_LOG}.gocalls"
 out=""
 while [[ $# -gt 0 ]]; do
   if [[ "$1" == -o ]]; then out="$2"; shift; fi
@@ -133,7 +141,7 @@ responses() {
 # sets out, rc, client (the stub's log), curls (one line per request),
 # bodies, auth.
 run() {
-  rm -f "${work}/client.log" "${work}/client.log.builddir" "${work}/curl.log" "${work}/curl.log.bodies" "${work}/curl.log.auth"
+  rm -f "${work}/client.log" "${work}/client.log.builddir" "${work}/client.log.gocalls" "${work}/curl.log" "${work}/curl.log.bodies" "${work}/curl.log.auth"
   out=$(PATH="${work}/bin:${PATH}" CLIENT_LOG="${work}/client.log" CURL_LOG="${work}/curl.log" RESP_DIR="${work}/resp" \
     SCALYR_SERVER="${SCALYR_SERVER-https://dataset.invalid}" \
     SCALYR_WRITELOG_TOKEN="${SCALYR_WRITELOG_TOKEN-write-secret}" \
@@ -160,6 +168,11 @@ check "the client gets -param and the server and write token from the environmen
 builddir=$(cat "${work}/client.log.builddir")
 [[ "${builddir}" == "${tree}/examples/client" ]]
 check "the client is built in examples/client" "builddir=${builddir}"
+
+# The module is tidied in examples/client before it is built.
+gocalls=$(cat "${work}/client.log.gocalls")
+[[ "${gocalls}" == "tidy ${tree}/examples/client"$'\n'"build ${tree}/examples/client" ]]
+check "go mod tidy runs in examples/client, before the build" "calls=${gocalls}"
 
 # --- conformance: the query API request (https://app.scalyr.com/help/api#query) ---
 req=$(head -1 <<<"${bodies}")
@@ -273,6 +286,10 @@ check "a failing client fails the script before querying" "rc=${rc} out=${out}"
 STUB_BUILD_FAIL=1 run
 [[ ${rc} -ne 0 && -z "${client}" && "$(ncurls)" == 0 ]]
 check "a failing build fails the script before running the client" "rc=${rc} out=${out}"
+STUB_TIDY_FAIL=1 run
+gocalls=$(cat "${work}/client.log.gocalls")
+[[ ${rc} -ne 0 && -z "${client}" && "$(ncurls)" == 0 && "${gocalls}" == "tidy ${tree}/examples/client" ]]
+check "a failing go mod tidy fails the script before building" "rc=${rc} out=${out}"
 
 # --- sad: required environment and invalid settings are rejected up front ---
 for var in SCALYR_SERVER SCALYR_WRITELOG_TOKEN SCALYR_READLOG_TOKEN; do

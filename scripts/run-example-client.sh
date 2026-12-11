@@ -63,6 +63,8 @@ trap 'rm -rf "${work}"' EXIT
 echo "== Phase 1/4: building examples/client"
 (
   cd "$(dirname "$0")/../examples/client"
+  # Tidied first, see scripts/run-stress-test.sh.
+  go mod tidy
   go build -o "${work}/client" .
 )
 

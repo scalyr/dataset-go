@@ -110,7 +110,7 @@ separate worktree. Its results land in `../dataset-go-main/examples/stress/`:
 git worktree add ../dataset-go-main origin/main
 (cd ../dataset-go-main && ./scripts/run-stress-test.sh 10000 10000 && ./scripts/run-stress-test.sh 10000 -1)
 make stress-test
-git worktree remove ../dataset-go-main
+git worktree remove --force ../dataset-go-main   # the script tidies go.mod in it
 ```
 
 Each scenario writes two files to `examples/stress/`:

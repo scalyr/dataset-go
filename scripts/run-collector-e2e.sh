@@ -4,7 +4,8 @@
 # `datasetexporter`: builds a collector from a contrib checkout (any branch, SHA
 # or pull request) with a dataset-go checkout `replace`d in, sends it logs, and
 # checks that the fake DataSet server (examples/dummy-server) received exactly
-# as many events as were sent.
+# as many events as were sent. When it builds, it runs `go mod tidy` in the two
+# examples it builds, which rewrites their go.mod and go.sum in its checkout.
 #
 # Usage: scripts/run-collector-e2e.sh [--build-only] [--input filelog|otlp]
 #                                     [--scenario delivery|outage] [--events N]
@@ -153,8 +154,9 @@ else
   echo "Building telemetrygen from the contrib checkout"
   (cd "${contrib}/cmd/telemetrygen" && go build -o "${bin}/telemetrygen" .)
   echo "Building dummy-server and logs-generator"
-  (cd "${root}/examples/dummy-server" && go build -o "${bin}/dummy-server" .)
-  (cd "${root}/examples/logs-generator" && go build -o "${bin}/logs-generator" .)
+  # Tidied first, see scripts/run-stress-test.sh.
+  (cd "${root}/examples/dummy-server" && go mod tidy && go build -o "${bin}/dummy-server" .)
+  (cd "${root}/examples/logs-generator" && go mod tidy && go build -o "${bin}/logs-generator" .)
 fi
 command -v jq >/dev/null || die "jq is needed to write the results"
 for b in otelcol-e2e telemetrygen dummy-server logs-generator; do

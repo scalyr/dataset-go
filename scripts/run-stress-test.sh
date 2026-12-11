@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 #
 # Builds examples/stress and runs it against an in-process fake DataSet server.
+# Runs `go mod tidy` there first, which rewrites its go.mod and go.sum.
 #
 # Usage: scripts/run-stress-test.sh [EVENTS] [BUCKETS]
 #   EVENTS  - positive integer (default 10000)
@@ -24,6 +25,12 @@ usage() {
 [[ "${BUCKETS}" =~ ^([1-9][0-9]*|-1)$ ]] || usage
 
 cd "$(dirname "$0")/../examples/stress"
+
+# examples/stress is a module of its own (`replace` ../..), and Dependabot does
+# not bump its indirect requirements. Once the root module moves a dependency,
+# `go build` stops with "updates to go.mod needed", so tidy first, as
+# `make build-examples` does. This changes go.mod and go.sum only in the checkout.
+go mod tidy
 
 # Give the binary its native name (stress.exe on Windows; GOEXE is empty elsewhere).
 exe="stress$(go env GOEXE)"
