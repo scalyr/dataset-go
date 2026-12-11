@@ -85,6 +85,12 @@ updates:
     groups:
       all:
         patterns: ["*"]
+    # Go dev tools module (tools/go.mod) only: the hashicorp modules are
+    # indirect requirements of golangci-lint and its linters, so do not bump
+    # them on their own. This ignore also stops security updates for them
+    # (Dependabot alerts still fire).
+    ignore:
+      - dependency-name: "github.com/hashicorp/*"
 
   # pre-commit and the Python tools its hooks run (pyproject.toml, uv.lock).
   - package-ecosystem: "uv"
