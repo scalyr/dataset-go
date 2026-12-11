@@ -33,8 +33,9 @@
 #   with their own value (`-mod mod`, `-ldflags "-s -w"`) are covered.
 # - No `curl` / `wget` (bare or by path) followed by any argument unless the
 #   line ends in `# check-pins: allow <reason>`: a download needs its checksum
-#   verified, which this script cannot see. `command -v curl`, `which curl` and
-#   `for t in go curl jq` are not downloads and are ignored.
+#   verified, which this script cannot see. The phrases `command -v curl`,
+#   `which curl`, `type curl` and `for t in go curl jq;` are deleted before the
+#   line is tested, so a real download on the same line is still reported.
 #
 # Go modules (go.sum) and Python tools (uv.lock) are pinned by hash already.
 #
@@ -164,9 +165,13 @@ for f in ${workflows[@]+"${workflows[@]}"} ${others[@]+"${others[@]}"}; do
 
   while IFS= read -r entry; do
     n=${entry%%:*} line=${entry#*:}
+    # Delete the phrases that only name the tool, then test what is left, so a
+    # real download on the same line is still found.
+    rest=$(sed -E 's/(command[[:space:]]+-v|which|type)[[:space:]]+(curl|wget)//g; s/(^|[^[:alnum:]_])for[[:space:]]+[A-Za-z_]+[[:space:]]+in[^;]*;//g' <<<"${line}")
+    grep -Eq '(^|[^[:alnum:]_.-])(curl|wget)[[:space:]]+[^[:space:]]' <<<"${rest}" || continue
     report "${rel}:${n}: \`curl\`/\`wget\` cannot be checked for a pin; verify what it downloads by checksum (or say why nothing needs it) and end the line with \`# check-pins: allow <reason>\`"
-  done < <(grep -nE '(^|[^[:alnum:]_.-])(/[^[:space:]]*/)?(curl|wget)[[:space:]]+[^[:space:]]' "${f}" |
-    grep -vE '^[0-9]+:[[:space:]]*#|# check-pins: allow [^[:space:]]|(command[[:space:]]+-v|which|type)[[:space:]]+(curl|wget)|(^|[^[:alnum:]_])for[[:space:]]+[A-Za-z_]+[[:space:]]+in[[:space:]]' || true)
+  done < <(grep -nE '(curl|wget)' "${f}" |
+    grep -vE '^[0-9]+:[[:space:]]*#|# check-pins: allow [^[:space:]]' || true)
 done
 
 if [[ ${problems} -gt 0 ]]; then exit 1; fi

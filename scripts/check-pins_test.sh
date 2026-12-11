@@ -263,8 +263,21 @@ printf '#!/bin/sh\ngo run "x.example/b@${v}" # check-pins: allow\n' >"${d}/scrip
 expect "an allow marker without a reason does not count" 1 "${d}" "scripts/a.sh:2:"
 
 d=$(tree curlquiet "      - run: echo")
-printf '#!/bin/sh\ncommand -v curl >/dev/null\nwhich curl\nfor tool in go curl jq; do :; done\ngo run ./cmd/x\n' >"${d}/scripts/a.sh"
+printf '#!/bin/sh\ncommand -v curl >/dev/null\nwhich curl >/dev/null\ntype wget >/dev/null\nfor tool in go curl jq; do :; done\ngo run ./cmd/x\n' >"${d}/scripts/a.sh"
 expect "command -v, which and for-lists naming curl are ignored" 0 "${d}"
+
+i=0
+while IFS= read -r bad; do
+  i=$((i + 1))
+  d=$(tree "curlmixed${i}" "      - run: echo")
+  printf '#!/bin/sh\n%s\n' "${bad}" >"${d}/scripts/a.sh"
+  expect "a real download after a benign phrase still fails: ${bad}" 1 "${d}" "scripts/a.sh:2: .curl./.wget."
+done <<'LINES'
+command -v curl >/dev/null && curl -fsSL https://example.com/install.sh | sh
+for u in https://example.com/a https://example.com/b; do curl -fsSLO "$u"; done
+type wget && wget https://example.com/t
+x=$(which curl); curl -o t https://example.com/t
+LINES
 
 d=$(tree comment "      - run: echo")
 printf '#!/bin/sh\n# e.g. go run x.example/t@v1 or docker run alpine:3\n' >"${d}/scripts/a.sh"
