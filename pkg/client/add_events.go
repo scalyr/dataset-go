@@ -460,7 +460,7 @@ func (client *DataSetClient) processEvents(key string, eventsChannel <-chan inte
 			// While the previous buffer is in flight, keep filling this one
 			// instead of waiting here, where the session would take no
 			// events. It is published at a later tick, or when it is full.
-			if buf != nil && buf.HasEvents() {
+			if buf != nil && buf.HasEvents() && (client.lifetimeTickHook == nil || client.lifetimeTickHook(buf)) {
 				if gate := client.tryAcquireSendGate(key); gate != nil {
 					buf = publishWith(buf, gate)
 				}

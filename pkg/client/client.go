@@ -163,6 +163,10 @@ type DataSetClient struct {
 	// beforePurgeHook, when set by a test, runs on the session goroutine just
 	// before it unsubscribes an idle session.
 	beforePurgeHook func(key string)
+	// lifetimeTickHook, when set by a test, runs on the session goroutine at a
+	// MaxLifetime tick for a buffer with events. Returning false keeps the
+	// buffer for a later tick, so a test can wait until all its events are in.
+	lifetimeTickHook func(buf *buffer.Buffer) bool
 }
 
 // NewClient creates a client that sends events to the DataSet addEvents API.
