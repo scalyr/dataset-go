@@ -40,16 +40,20 @@ var errHTTPSDowngrade = errors.New("refusing redirect from https to http")
 // would replay the body as well.
 //
 // A client with its own CheckRedirect does not get this policy. To keep it and
-// add your own rules, call it from your function:
+// add your own rules, call it from your function, after rules that only refuse
+// more, so the result is never weaker than this policy:
 //
 //	httpClient := &http.Client{
 //		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-//			if req.URL.Hostname() == "trusted.example.com" {
-//				return nil // your exception, the cap and the downgrade check do not apply
+//			if req.URL.Hostname() != via[0].URL.Hostname() {
+//				return errors.New("redirect to another host") // your extra rule
 //			}
-//			return client.RefuseHTTPSDowngrade(req, via)
+//			return client.RefuseHTTPSDowngrade(req, via) // keeps the downgrade check and the cap
 //		},
 //	}
+//
+// A CheckRedirect that returns nil before it delegates turns off the downgrade
+// check and the cap for those requests.
 func RefuseHTTPSDowngrade(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
 		return fmt.Errorf("stopped after %d redirects", maxRedirects)

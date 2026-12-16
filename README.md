@@ -69,18 +69,22 @@ cl, err := client.NewClient(cfg, httpClient, logger, nil, nil)
 ```
 
 To keep the default policy and add your own rules, call `client.RefuseHTTPSDowngrade` from your
-`CheckRedirect`. It has the signature of `CheckRedirect` and also enforces the 10-request cap:
+`CheckRedirect`. It has the signature of `CheckRedirect` and also enforces the 10-request cap. Put
+rules that only refuse more before it, so the result is never weaker than the default:
 
 ```go
 httpClient := &http.Client{
     CheckRedirect: func(req *http.Request, via []*http.Request) error {
-        if req.URL.Hostname() == "trusted.example.com" {
-            return nil // your exception: the cap and the downgrade check are skipped
+        if req.URL.Hostname() != via[0].URL.Hostname() {
+            return errors.New("redirect to another host") // your extra rule
         }
-        return client.RefuseHTTPSDowngrade(req, via)
+        return client.RefuseHTTPSDowngrade(req, via) // keeps the downgrade check and the cap
     },
 }
 ```
+
+A `CheckRedirect` that returns `nil` before it delegates turns off the downgrade check and the cap
+for those requests, so a token could be sent over plain http to the host it allows.
 
 ### All examples:
 

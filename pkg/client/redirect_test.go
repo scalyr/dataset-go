@@ -17,6 +17,8 @@
 package client
 
 import (
+	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -326,15 +328,26 @@ func TestRefuseHTTPSDowngrade(t *testing.T) {
 var _ func(req *http.Request, via []*http.Request) error = RefuseHTTPSDowngrade
 
 func ExampleRefuseHTTPSDowngrade() {
-	httpClient := &http.Client{
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if req.URL.Hostname() == "trusted.example.com" {
-				return nil
-			}
-			return RefuseHTTPSDowngrade(req, via)
-		},
+	// A caller's own rule, added on top of the default policy: the composed
+	// policy is never weaker than RefuseHTTPSDowngrade.
+	policy := func(req *http.Request, via []*http.Request) error {
+		if req.URL.Hostname() != via[0].URL.Hostname() {
+			return errors.New("redirect to another host")
+		}
+		return RefuseHTTPSDowngrade(req, via)
 	}
+	httpClient := &http.Client{CheckRedirect: policy}
 	_ = httpClient
+
+	origin, _ := http.NewRequest(http.MethodPost, "https://app.example.com/api/addEvents", nil)
+	for _, target := range []string{"https://app.example.com/v2", "http://app.example.com/v2", "https://other.example.com/"} {
+		next, _ := http.NewRequest(http.MethodPost, target, nil)
+		fmt.Println(target, policy(next, []*http.Request{origin}))
+	}
+	// Output:
+	// https://app.example.com/v2 <nil>
+	// http://app.example.com/v2 refusing redirect from https to http
+	// https://other.example.com/ redirect to another host
 }
 
 // composedPolicy is a caller's CheckRedirect that allows one host and
