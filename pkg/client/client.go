@@ -94,7 +94,8 @@ func isServerErrorBodyStatus(status string) bool {
 
 type Purge struct{}
 
-// DataSetClient represent a DataSet REST API client
+// DataSetClient represent a DataSet REST API client. Client is the
+// *http.Client passed to NewClient, unchanged; requests are sent through httpClient.
 type DataSetClient struct {
 	Id             uuid.UUID
 	Config         *config.DataSetConfig
@@ -111,6 +112,8 @@ type DataSetClient struct {
 	// manager, after which Pub drops events, see AddEvents
 	sessionsClosed atomic.Bool
 	Logger         *zap.Logger
+	// redirectClient is Client with the redirect policy, see withRedirectPolicy
+	redirectClient *http.Client
 
 	firstReceivedAt atomic.Int64
 	// timestamp of last event so far processed by client
@@ -174,6 +177,11 @@ type DataSetClient struct {
 // cfg is required: a nil cfg returns an error, and so does a cfg that fails
 // Validate. The other arguments are optional:
 //   - a nil client is replaced by an *http.Client with a 60 s timeout;
+//   - a client without a CheckRedirect is not changed, but requests are sent
+//     through a copy of it that refuses a redirect from https to http, which
+//     would send the token in clear text (see refuseHTTPSDowngrade). Set
+//     CheckRedirect on your client to use your own policy instead. The copy is
+//     made here, so later changes to the fields of your client are not seen;
 //   - a nil logger means no logs;
 //   - a nil userAgentSuffix adds nothing to the User-Agent;
 //   - a nil meterConfig, or one with no meter, means no metrics.
@@ -258,6 +266,7 @@ func NewClient(
 		Id:                   id,
 		Config:               cfg,
 		Client:               client,
+		redirectClient:       withRedirectPolicy(client),
 		LastHttpStatus:       atomic.Uint32{},
 		retryAfter:           time.Now(),
 		retryAfterMu:         sync.RWMutex{},
@@ -971,4 +980,13 @@ func (client *DataSetClient) onSessionRejected(_ string, _ interface{}) {
 // event is dropped and counted; AddEvents reports it, see sessionsClosed.
 func (client *DataSetClient) onSessionManagerClosed(_ string, _ interface{}) {
 	client.statistics.EventsDroppedAdd(1)
+}
+
+// httpClient is the client that sends the requests. A DataSetClient built
+// without NewClient has no redirectClient and sends through Client.
+func (client *DataSetClient) httpClient() *http.Client {
+	if client.redirectClient != nil {
+		return client.redirectClient
+	}
+	return client.Client
 }

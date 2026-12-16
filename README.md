@@ -43,6 +43,31 @@ if err != nil { panic(err) }
 
 Full example can be found in [examples/readme/](examples/readme/main.go)
 
+### Redirects
+
+The token is sent in the `Authorization` header. `net/http` removes that header when a redirect
+leaves the host name, but it compares neither scheme nor port, so a redirect from
+`https://app.example.com/` to `http://app.example.com/` would send the token (and, for a 307 or 308,
+the events) in clear text. The `addEvents` API does not redirect in normal operation, so
+`client.NewClient` refuses such a redirect, to any host, and the request fails with
+`refusing redirect from https to http`.
+
+* Redirects that stay on https, and redirects from http, are followed, up to 10 as in `net/http`.
+* The `*http.Client` you pass is not changed. Requests are sent through a copy of it that has this
+  policy, made in `NewClient`, so later changes to the fields of your client are not seen.
+* To use your own policy, set `CheckRedirect` on your client. A client with a `CheckRedirect` is used
+  as it is, and the default policy does not apply, so it is up to you to refuse a downgrade. To refuse
+  every redirect, return `http.ErrUseLastResponse`:
+
+```go
+httpClient := &http.Client{
+    CheckRedirect: func(req *http.Request, via []*http.Request) error {
+        return http.ErrUseLastResponse
+    },
+}
+cl, err := client.NewClient(cfg, httpClient, logger, nil, nil)
+```
+
 ### All examples:
 
 Examples are located in the [examples](examples) folder.
