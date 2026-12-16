@@ -95,7 +95,9 @@ func isServerErrorBodyStatus(status string) bool {
 type Purge struct{}
 
 // DataSetClient represent a DataSet REST API client. Client is the
-// *http.Client passed to NewClient, unchanged; requests are sent through httpClient.
+// *http.Client passed to NewClient, unchanged; requests are sent through httpClient,
+// a copy made in NewClient. Assigning a new Client after NewClient has no effect:
+// pass the client you want to NewClient.
 type DataSetClient struct {
 	Id             uuid.UUID
 	Config         *config.DataSetConfig

@@ -52,7 +52,7 @@ the events) in clear text. The `addEvents` API does not redirect in normal opera
 `client.NewClient` refuses such a redirect, to any host, and the request fails with
 `refusing redirect from https to http`.
 
-* Redirects that stay on https, and redirects from http, are followed, up to 10 as in `net/http`.
+* Redirects that stay on https, and redirects from http, are followed. As in `net/http`, a chain stops at its 10th request (the original and 9 redirects).
 * The `*http.Client` you pass is not changed. Requests are sent through a copy of it that has this
   policy, made in `NewClient`, so later changes to the fields of your client are not seen.
 * To use your own policy, set `CheckRedirect` on your client. A client with a `CheckRedirect` is used

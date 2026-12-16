@@ -22,15 +22,16 @@ import (
 	"net/http"
 )
 
-// maxRedirects is the number of redirects net/http follows by default.
+// maxRedirects is the length of a chain of requests net/http allows by
+// default: the original request and 9 redirects.
 const maxRedirects = 10
 
 // errHTTPSDowngrade is returned for a redirect from https to http.
 var errHTTPSDowngrade = errors.New("refusing redirect from https to http")
 
 // refuseHTTPSDowngrade is the CheckRedirect that NewClient installs on a
-// client that has none. It follows redirects like net/http does (up to
-// maxRedirects) except one from https to http, on any host.
+// client that has none. It follows redirects like net/http does (a chain of
+// up to maxRedirects requests) except one from https to http, on any host.
 //
 // net/http strips Authorization only when a redirect leaves the host name,
 // and compares neither scheme nor port, so https://app.example.com/ to

@@ -178,7 +178,10 @@ func TestRedirectHTTPToHTTPIsFollowed(t *testing.T) {
 	assert.Equal(t, 1.0, sc.Statistics().Events.SuccessRate())
 }
 
-// The cap of net/http is kept: 10 redirects are followed, the 11th is not.
+// The cap of net/http is kept: a chain stops at its 10th request (the original
+// and 9 redirects). A failed buffer is retried, and every attempt makes the
+// same chain, so the number of requests is a multiple of the cap whatever the
+// retry timing is.
 func TestRedirectLoopStopsAfterTenRedirects(t *testing.T) {
 	var self string
 	origin, hits := newRecordingServer(t, true, func(w http.ResponseWriter, r *http.Request) {
@@ -188,7 +191,9 @@ func TestRedirectLoopStopsAfterTenRedirects(t *testing.T) {
 
 	sc := sendOneEventWith(t, origin.URL, origin.Client())
 
-	assert.GreaterOrEqual(t, hits.hits(), 11)
+	n := hits.hits()
+	assert.Positive(t, n)
+	assert.Zero(t, n%maxRedirects, "every attempt must make exactly %d requests, got %d in total", maxRedirects, n)
 	require.Error(t, sc.LastError())
 	assert.Contains(t, sc.LastError().Error(), "stopped after 10 redirects")
 }
@@ -298,8 +303,8 @@ func TestRefuseHTTPSDowngrade(t *testing.T) {
 		{name: "https to https", next: "https://app.example.com/x", via: via(1, "https://app.example.com/")},
 		{name: "http to https", next: "https://app.example.com/x", via: via(1, "http://app.example.com/")},
 		{name: "http to http", next: "http://app.example.com/x", via: via(1, "http://app.example.com/")},
-		{name: "ninth redirect", next: "https://app.example.com/x", via: via(9, "https://app.example.com/")},
-		{name: "tenth redirect refused", next: "https://app.example.com/x", via: via(10, "https://app.example.com/"), wantErr: "stopped after 10 redirects"},
+		{name: "10th request", next: "https://app.example.com/x", via: via(9, "https://app.example.com/")},
+		{name: "11th request refused", next: "https://app.example.com/x", via: via(10, "https://app.example.com/"), wantErr: "stopped after 10 redirects"},
 		{name: "no history", next: "http://app.example.com/x"},
 	}
 	for _, tt := range tests {
