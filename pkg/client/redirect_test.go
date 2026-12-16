@@ -391,7 +391,7 @@ func TestComposedPolicyEndToEnd(t *testing.T) {
 		assert.Positive(t, calls.Load())
 		assert.Equal(t, 0, targetHits.hits())
 		require.Error(t, sc.LastError())
-		assert.Contains(t, sc.LastError().Error(), errHTTPSDowngrade.Error())
+		assert.Contains(t, sc.LastError().Error(), ErrHTTPSDowngrade.Error())
 	})
 
 	t.Run("allowed host skips the delegate", func(t *testing.T) {
@@ -423,5 +423,91 @@ func TestComposedPolicyKeepsCapAndError(t *testing.T) {
 	assert.NoError(t, policy(req, via[:9]))
 
 	down := &http.Request{URL: &url.URL{Scheme: "http", Host: "app.example.com"}}
-	assert.ErrorIs(t, policy(down, via[:1]), errHTTPSDowngrade)
+	assert.ErrorIs(t, policy(down, via[:1]), ErrHTTPSDowngrade)
+}
+
+// ErrHTTPSDowngrade lets a caller tell a refused downgrade from other redirect
+// errors, also through the *url.Error that http.Client returns.
+func TestErrHTTPSDowngrade(t *testing.T) {
+	t.Run("through a real http.Client.Do", func(t *testing.T) {
+		target, targetHits := newRecordingServer(t, false, answerSuccess(t))
+		origin, _ := newRecordingServer(t, true, redirectTo(target.URL, http.StatusTemporaryRedirect))
+		httpClient := origin.Client()
+		httpClient.CheckRedirect = RefuseHTTPSDowngrade
+
+		resp, err := httpClient.Get(origin.URL)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+
+		require.Error(t, err)
+		var urlErr *url.Error
+		require.ErrorAs(t, err, &urlErr)
+		assert.ErrorIs(t, err, ErrHTTPSDowngrade)
+		assert.Equal(t, 0, targetHits.hits())
+	})
+
+	t.Run("not for other redirect errors or nil", func(t *testing.T) {
+		u, err := url.Parse("https://app.example.com/")
+		require.NoError(t, err)
+		req := &http.Request{URL: u}
+		via := make([]*http.Request, maxRedirects)
+		for i := range via {
+			via[i] = req
+		}
+
+		capErr := RefuseHTTPSDowngrade(req, via)
+		require.Error(t, capErr)
+		assert.NotErrorIs(t, capErr, ErrHTTPSDowngrade)
+		assert.NoError(t, RefuseHTTPSDowngrade(req, via[:1]))
+		assert.NotErrorIs(t, RefuseHTTPSDowngrade(req, via[:1]), ErrHTTPSDowngrade)
+		assert.NotErrorIs(t, errors.New("refusing redirect from https to http"), ErrHTTPSDowngrade,
+			"identity, not the message, is what counts")
+	})
+
+	t.Run("survives wrapping by a caller's policy", func(t *testing.T) {
+		policy := func(req *http.Request, via []*http.Request) error {
+			if err := RefuseHTTPSDowngrade(req, via); err != nil {
+				return fmt.Errorf("my policy: %w", err)
+			}
+			return nil
+		}
+		down := &http.Request{URL: &url.URL{Scheme: "http", Host: "app.example.com"}}
+		origin := &http.Request{URL: &url.URL{Scheme: "https", Host: "app.example.com"}}
+
+		err := policy(down, []*http.Request{origin})
+
+		assert.ErrorIs(t, err, ErrHTTPSDowngrade)
+	})
+
+	t.Run("through NewClient end to end", func(t *testing.T) {
+		target, targetHits := newRecordingServer(t, false, answerSuccess(t))
+		origin, _ := newRecordingServer(t, true, redirectTo(target.URL+"/x?token=abc", http.StatusTemporaryRedirect))
+
+		sc := sendOneEventWith(t, origin.URL, origin.Client())
+
+		assert.Equal(t, 0, targetHits.hits())
+		assert.ErrorIs(t, sc.LastError(), ErrHTTPSDowngrade)
+	})
+
+	t.Run("conformance: stable message without token or URL", func(t *testing.T) {
+		require.NotNil(t, ErrHTTPSDowngrade)
+		assert.Equal(t, "refusing redirect from https to http", ErrHTTPSDowngrade.Error())
+
+		origin, _ := newRecordingServer(t, true, redirectTo("http://127.0.0.1:1/x?token="+redirectTestToken, http.StatusTemporaryRedirect))
+		httpClient := origin.Client()
+		httpClient.CheckRedirect = RefuseHTTPSDowngrade
+		req, err := http.NewRequest(http.MethodPost, origin.URL, nil)
+		require.NoError(t, err)
+		req.Header.Set("Authorization", "Bearer "+redirectTestToken)
+
+		resp, err := httpClient.Do(req)
+		if resp != nil {
+			_ = resp.Body.Close()
+		}
+		require.ErrorIs(t, err, ErrHTTPSDowngrade)
+		assert.NotContains(t, errors.Unwrap(err).Error(), redirectTestToken)
+		assert.NotContains(t, errors.Unwrap(err).Error(), "token=")
+		assert.Equal(t, ErrHTTPSDowngrade.Error(), errors.Unwrap(err).Error())
+	})
 }

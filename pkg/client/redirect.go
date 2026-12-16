@@ -26,13 +26,16 @@ import (
 // default: the original request and 9 redirects.
 const maxRedirects = 10
 
-// errHTTPSDowngrade is returned for a redirect from https to http.
-var errHTTPSDowngrade = errors.New("refusing redirect from https to http")
+// ErrHTTPSDowngrade is the error RefuseHTTPSDowngrade returns for a redirect
+// from https to http. http.Client wraps it in a *url.Error, so test for it with
+// errors.Is(err, client.ErrHTTPSDowngrade). The message names neither the URL
+// nor the token.
+var ErrHTTPSDowngrade = errors.New("refusing redirect from https to http")
 
 // RefuseHTTPSDowngrade is the http.Client CheckRedirect that NewClient installs
 // on a client that has none. It follows redirects like net/http does, a chain
 // of up to 10 requests (the original and 9 redirects), except a redirect from
-// https to http, on any host, which it refuses with an error.
+// https to http, on any host, which it refuses with ErrHTTPSDowngrade.
 //
 // net/http strips Authorization only when a redirect leaves the host name, and
 // compares neither scheme nor port, so https://app.example.com/ to
@@ -59,7 +62,7 @@ func RefuseHTTPSDowngrade(req *http.Request, via []*http.Request) error {
 		return fmt.Errorf("stopped after %d redirects", maxRedirects)
 	}
 	if len(via) > 0 && via[len(via)-1].URL.Scheme == "https" && req.URL.Scheme == "http" {
-		return errHTTPSDowngrade
+		return ErrHTTPSDowngrade
 	}
 	return nil
 }

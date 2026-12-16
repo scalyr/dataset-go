@@ -50,7 +50,7 @@ leaves the host name, but it compares neither scheme nor port, so a redirect fro
 `https://app.example.com/` to `http://app.example.com/` would send the token (and, for a 307 or 308,
 the events) in clear text. The `addEvents` API does not redirect in normal operation, so
 `client.NewClient` refuses such a redirect, to any host, and the request fails with
-`refusing redirect from https to http`.
+`refusing redirect from https to http`. Test for it with `errors.Is(err, client.ErrHTTPSDowngrade)`.
 
 * Redirects that stay on https, and redirects from http, are followed. As in `net/http`, a chain stops at its 10th request (the original and 9 redirects).
 * The `*http.Client` you pass is not changed. Requests are sent through a copy of it that has this
