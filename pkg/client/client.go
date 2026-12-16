@@ -181,7 +181,7 @@ type DataSetClient struct {
 //   - a nil client is replaced by an *http.Client with a 60 s timeout;
 //   - a client without a CheckRedirect is not changed, but requests are sent
 //     through a copy of it that refuses a redirect from https to http, which
-//     would send the token in clear text (see refuseHTTPSDowngrade). Set
+//     would send the token in clear text (see RefuseHTTPSDowngrade). Set
 //     CheckRedirect on your client to use your own policy instead. The copy is
 //     made here, so later changes to the fields of your client are not seen;
 //   - a nil logger means no logs;

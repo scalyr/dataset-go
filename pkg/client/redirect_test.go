@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -309,7 +310,7 @@ func TestRefuseHTTPSDowngrade(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := refuseHTTPSDowngrade(mustReq(tt.next), tt.via)
+			err := RefuseHTTPSDowngrade(mustReq(tt.next), tt.via)
 			if tt.wantErr == "" {
 				assert.NoError(t, err)
 				return
@@ -318,4 +319,96 @@ func TestRefuseHTTPSDowngrade(t *testing.T) {
 			assert.Contains(t, err.Error(), tt.wantErr)
 		})
 	}
+}
+
+// The signature is that of http.Client.CheckRedirect, so the function can be
+// assigned to it and called from a caller's own policy.
+var _ func(req *http.Request, via []*http.Request) error = RefuseHTTPSDowngrade
+
+func ExampleRefuseHTTPSDowngrade() {
+	httpClient := &http.Client{
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if req.URL.Hostname() == "trusted.example.com" {
+				return nil
+			}
+			return RefuseHTTPSDowngrade(req, via)
+		},
+	}
+	_ = httpClient
+}
+
+// composedPolicy is a caller's CheckRedirect that allows one host and
+// delegates to RefuseHTTPSDowngrade for everything else.
+func composedPolicy(allowedHost string, calls *atomic.Int32) func(*http.Request, []*http.Request) error {
+	return func(req *http.Request, via []*http.Request) error {
+		calls.Add(1)
+		if req.URL.Hostname() == allowedHost {
+			return nil
+		}
+		return RefuseHTTPSDowngrade(req, via)
+	}
+}
+
+func TestComposedPolicyEndToEnd(t *testing.T) {
+	t.Run("https to https is followed", func(t *testing.T) {
+		target, targetHits := newRecordingServer(t, true, answerSuccess(t))
+		origin, _ := newRecordingServer(t, true, redirectTo(target.URL, http.StatusTemporaryRedirect))
+		var calls atomic.Int32
+		httpClient := origin.Client()
+		httpClient.CheckRedirect = composedPolicy("allowed.invalid", &calls)
+
+		sc := sendOneEventWith(t, origin.URL, httpClient)
+
+		assert.Equal(t, int32(1), calls.Load(), "the composed policy is used as is")
+		assert.Equal(t, 1, targetHits.hits())
+		assert.Equal(t, 1.0, sc.Statistics().Events.SuccessRate())
+	})
+
+	t.Run("downgrade is refused with the same error", func(t *testing.T) {
+		target, targetHits := newRecordingServer(t, false, func(http.ResponseWriter, *http.Request) {
+			t.Error("the plain http target must not be reached")
+		})
+		origin, _ := newRecordingServer(t, true, redirectTo(target.URL, http.StatusTemporaryRedirect))
+		var calls atomic.Int32
+		httpClient := origin.Client()
+		httpClient.CheckRedirect = composedPolicy("allowed.invalid", &calls)
+
+		sc := sendOneEventWith(t, origin.URL, httpClient)
+
+		assert.Positive(t, calls.Load())
+		assert.Equal(t, 0, targetHits.hits())
+		require.Error(t, sc.LastError())
+		assert.Contains(t, sc.LastError().Error(), errHTTPSDowngrade.Error())
+	})
+
+	t.Run("allowed host skips the delegate", func(t *testing.T) {
+		target, targetHits := newRecordingServer(t, false, answerSuccess(t))
+		origin, _ := newRecordingServer(t, true, redirectTo(target.URL, http.StatusTemporaryRedirect))
+		var calls atomic.Int32
+		httpClient := origin.Client()
+		httpClient.CheckRedirect = composedPolicy("127.0.0.1", &calls)
+
+		sc := sendOneEventWith(t, origin.URL, httpClient)
+
+		assert.Equal(t, 1, targetHits.hits(), "the caller's exception wins")
+		assert.Equal(t, 1.0, sc.Statistics().Events.SuccessRate())
+	})
+}
+
+func TestComposedPolicyKeepsCapAndError(t *testing.T) {
+	u, err := url.Parse("https://app.example.com/")
+	require.NoError(t, err)
+	req := &http.Request{URL: u}
+	via := make([]*http.Request, 10)
+	for i := range via {
+		via[i] = req
+	}
+	var calls atomic.Int32
+	policy := composedPolicy("allowed.invalid", &calls)
+
+	require.Error(t, policy(req, via))
+	assert.NoError(t, policy(req, via[:9]))
+
+	down := &http.Request{URL: &url.URL{Scheme: "http", Host: "app.example.com"}}
+	assert.ErrorIs(t, policy(down, via[:1]), errHTTPSDowngrade)
 }

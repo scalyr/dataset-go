@@ -29,16 +29,28 @@ const maxRedirects = 10
 // errHTTPSDowngrade is returned for a redirect from https to http.
 var errHTTPSDowngrade = errors.New("refusing redirect from https to http")
 
-// refuseHTTPSDowngrade is the CheckRedirect that NewClient installs on a
-// client that has none. It follows redirects like net/http does (a chain of
-// up to maxRedirects requests) except one from https to http, on any host.
+// RefuseHTTPSDowngrade is the http.Client CheckRedirect that NewClient installs
+// on a client that has none. It follows redirects like net/http does, a chain
+// of up to 10 requests (the original and 9 redirects), except a redirect from
+// https to http, on any host, which it refuses with an error.
 //
-// net/http strips Authorization only when a redirect leaves the host name,
-// and compares neither scheme nor port, so https://app.example.com/ to
+// net/http strips Authorization only when a redirect leaves the host name, and
+// compares neither scheme nor port, so https://app.example.com/ to
 // http://app.example.com/ would send the token in clear text, and a 307/308
-// would replay the body as well. Redirects that stay on https, and those
-// from http, are followed.
-func refuseHTTPSDowngrade(req *http.Request, via []*http.Request) error {
+// would replay the body as well.
+//
+// A client with its own CheckRedirect does not get this policy. To keep it and
+// add your own rules, call it from your function:
+//
+//	httpClient := &http.Client{
+//		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+//			if req.URL.Hostname() == "trusted.example.com" {
+//				return nil // your exception, the cap and the downgrade check do not apply
+//			}
+//			return client.RefuseHTTPSDowngrade(req, via)
+//		},
+//	}
+func RefuseHTTPSDowngrade(req *http.Request, via []*http.Request) error {
 	if len(via) >= maxRedirects {
 		return fmt.Errorf("stopped after %d redirects", maxRedirects)
 	}
@@ -49,7 +61,7 @@ func refuseHTTPSDowngrade(req *http.Request, via []*http.Request) error {
 }
 
 // withRedirectPolicy returns client as it is when it has its own
-// CheckRedirect, and otherwise a copy of it with refuseHTTPSDowngrade. The
+// CheckRedirect, and otherwise a copy of it with RefuseHTTPSDowngrade. The
 // copy shares the Transport, Jar and Timeout values, and the client of the
 // caller is left unchanged: it may be shared with the rest of the process.
 func withRedirectPolicy(client *http.Client) *http.Client {
@@ -57,6 +69,6 @@ func withRedirectPolicy(client *http.Client) *http.Client {
 		return client
 	}
 	c := *client
-	c.CheckRedirect = refuseHTTPSDowngrade
+	c.CheckRedirect = RefuseHTTPSDowngrade
 	return &c
 }

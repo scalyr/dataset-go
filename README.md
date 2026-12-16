@@ -68,6 +68,20 @@ httpClient := &http.Client{
 cl, err := client.NewClient(cfg, httpClient, logger, nil, nil)
 ```
 
+To keep the default policy and add your own rules, call `client.RefuseHTTPSDowngrade` from your
+`CheckRedirect`. It has the signature of `CheckRedirect` and also enforces the 10-request cap:
+
+```go
+httpClient := &http.Client{
+    CheckRedirect: func(req *http.Request, via []*http.Request) error {
+        if req.URL.Hostname() == "trusted.example.com" {
+            return nil // your exception: the cap and the downgrade check are skipped
+        }
+        return client.RefuseHTTPSDowngrade(req, via)
+    },
+}
+```
+
 ### All examples:
 
 Examples are located in the [examples](examples) folder.
