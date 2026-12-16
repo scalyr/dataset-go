@@ -878,7 +878,7 @@ func (client *DataSetClient) sendAddEventsBuffer(buf *buffer.Buffer) (*add_event
 //}
 
 func (client *DataSetClient) apiCall(req *http.Request, response response.ResponseObjSetter) error {
-	resp, err := client.Client.Do(req)
+	resp, err := client.httpClient().Do(req)
 	if err != nil {
 		return fmt.Errorf("%s: %w", errMsgUnableToSentRequest, err)
 	}

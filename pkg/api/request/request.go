@@ -173,9 +173,11 @@ func (r *ApiRequest) HttpRequest() (*http.Request, error) {
 	req.Header.Add("Content-Type", "application/json")
 	req.Header.Add("Content-Encoding", "gzip")
 	req.Header.Add("User-Agent", r.userAgent)
-	// The token goes in the header, never in the body (DPDV-20057): net/http
-	// strips Authorization when a redirect leaves the host, but replays the
-	// body of a 307/308 to wherever Location points.
+	// The token goes in the header, never in the body: a 307/308 redirect
+	// replays the body to wherever Location points, while net/http strips
+	// Authorization when a redirect leaves the host name. It does not when the
+	// scheme or port changes, which the redirect policy of client.NewClient
+	// covers for https to http.
 	if r.apiKey != "" {
 		req.Header.Set("Authorization", "Bearer "+r.apiKey)
 	}

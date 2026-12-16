@@ -43,6 +43,49 @@ if err != nil { panic(err) }
 
 Full example can be found in [examples/readme/](examples/readme/main.go)
 
+### Redirects
+
+The token is sent in the `Authorization` header. `net/http` removes that header when a redirect
+leaves the host name, but it compares neither scheme nor port, so a redirect from
+`https://app.example.com/` to `http://app.example.com/` would send the token (and, for a 307 or 308,
+the events) in clear text. The `addEvents` API does not redirect in normal operation, so
+`client.NewClient` refuses such a redirect, to any host, and the request fails with
+`refusing redirect from https to http`. Test for it with `errors.Is(err, client.ErrHTTPSDowngrade)`.
+
+* Redirects that stay on https, and redirects from http, are followed. As in `net/http`, a chain stops at its 10th request (the original and 9 redirects).
+* The `*http.Client` you pass is not changed. Requests are sent through a copy of it that has this
+  policy, made in `NewClient`, so later changes to the fields of your client are not seen.
+* To use your own policy, set `CheckRedirect` on your client. A client with a `CheckRedirect` is used
+  as it is, and the default policy does not apply, so it is up to you to refuse a downgrade. To refuse
+  every redirect, return `http.ErrUseLastResponse`:
+
+```go
+httpClient := &http.Client{
+    CheckRedirect: func(req *http.Request, via []*http.Request) error {
+        return http.ErrUseLastResponse
+    },
+}
+cl, err := client.NewClient(cfg, httpClient, logger, nil, nil)
+```
+
+To keep the default policy and add your own rules, call `client.RefuseHTTPSDowngrade` from your
+`CheckRedirect`. It has the signature of `CheckRedirect` and also enforces the 10-request cap. Put
+rules that only refuse more before it, so the result is never weaker than the default:
+
+```go
+httpClient := &http.Client{
+    CheckRedirect: func(req *http.Request, via []*http.Request) error {
+        if req.URL.Hostname() != via[0].URL.Hostname() {
+            return errors.New("redirect to another host") // your extra rule
+        }
+        return client.RefuseHTTPSDowngrade(req, via) // keeps the downgrade check and the cap
+    },
+}
+```
+
+A `CheckRedirect` that returns `nil` before it delegates turns off the downgrade check and the cap
+for those requests, so a token could be sent over plain http to the host it allows.
+
 ### All examples:
 
 Examples are located in the [examples](examples) folder.
